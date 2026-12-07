@@ -1,0 +1,201 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit configuration for bmw-ai-bridge.
+# Settings in this file take precedence over the CodeRabbit web UI for this repository.
+language: en-US
+tone_instructions: >-
+  Direct, factual and concise. No praise, no emojis, no filler. Prioritize vehicle
+  safety, fail-closed behavior and data leakage over style.
+
+chat:
+  # Public repo: outsiders must not trigger code generation via @coderabbitai.
+  allow_non_org_members: false
+
+reviews:
+  profile: assertive
+  # A bot approval must never count as the required human approval.
+  auto_approvals:
+    enabled: false
+  auto_assign_reviewers: false
+  poem: false
+  in_progress_fortune: false
+
+  high_level_summary: true
+  high_level_summary_in_walkthrough: false
+  high_level_summary_instructions: |
+    Write a concise, factual summary for reviewers of bmw-ai-bridge, an agent-first BMW diagnostics toolkit (Python 3.11+, C# .NET 4.8.1, Java 11, Windows 10/11 target).
+
+    Structure, in this order:
+    1. **Purpose** – one sentence: what this PR changes and why.
+    2. **Changes** – 3–7 bullets grouped by area (e.g. MCP tools, SafetyGate/arbiter, workers, UI, CI, docs). Describe behavior, not file lists.
+    3. **Vehicle write impact** – state exactly one of:
+       - "None – read-only or non-vehicle change."
+       - "Touches ECU write paths" – then name each affected path (coding, FDL, VO/FA, TAL/flash, FSC, routine/ABL actions, DTC clearing) and whether dry-run, plan_hash binding and backup requirements are unchanged, strengthened or weakened.
+    4. **Safety layer changes** – flag any change to SafetyGate, arbiter, worker guards, allowlists, confirmation flags or Zero-Write UI. Write "None" if untouched.
+    5. **Tests** – which tests were added or changed, and which invariants they cover. Say explicitly if a new write path has no matching test.
+    6. **Breaking changes / migration** – config, CLI, MCP tool schema or API changes callers must adapt to. "None" if none.
+
+    Rules:
+    - Plain English, no marketing language, no emojis.
+    - Never quote VINs, registration numbers, FA/SVT/NCD contents, FSC codes, keys or log excerpts from real vehicles, even if present in the diff; instead, add a line "⚠️ Possible sensitive data in diff" naming the file.
+    - Do not add a per-author line count table.
+    - Keep the whole summary under 200 words, excluding the sensitive-data warning.
+
+  auto_title_instructions: |
+    Generate the PR title in Conventional Commits format: <type>(<scope>): <summary>
+    - type: one of feat, fix, refactor, perf, test, docs, build, ci, chore, revert. Use "fix" only for corrections of existing behavior.
+    - scope: the main area changed, chosen from: safety, arbiter, orchestrator, workers, ista, esys, clients, mcp, ui, cli, config, setup, data, cheatsheets, tests, docs, ci, deps, upstream. Omit the scope if the change spans more than two areas.
+    - Append "!" after the scope for breaking changes to MCP tool schemas, CLI, configuration or APIs.
+    - summary: imperative mood, lowercase start, no trailing period, max 72 characters for the whole title.
+    - If the PR touches any ECU write path or the safety layer (safety, arbiter, orchestrator, WorkerSafetyGuard, allowlists, confirmation logic), the scope must be "safety" or the specific write-path area, never hidden under chore, docs or refactor.
+    - For merges from upstream PolcioHubi/bmw-ai-bridge use: chore(upstream): sync with upstream <short ref>
+    - Plain English. Never include VINs, registration numbers, customer names, FSC codes or internal hostnames.
+
+  suggested_labels: true
+  auto_apply_labels: true
+  labeling_instructions:
+    - label: "risk:critical"
+      instructions: "Changes safety.py, arbiter.py, orchestrator.py, WorkerSafetyGuard.cs, allowlists, confirmation logic, or adds/changes any ECU write path."
+    - label: "risk:high"
+      instructions: "Changes workers, clients, MCP tool surface, UI backend, setup.ps1 or default configuration, without touching the safety layer itself."
+    - label: "risk:medium"
+      instructions: "Changes read-only diagnostics, parsing, dictionaries, cheatsheets or tests, with no effect on write paths."
+    - label: "risk:low"
+      instructions: "Documentation, comments, formatting or CI-only changes with no runtime effect."
+    - label: "vehicle-write"
+      instructions: "The PR adds or modifies any code path that can write to an ECU (coding, FDL, VO/FA, TAL/flash, FSC, mutating routines, DTC clearing)."
+    - label: "sensitive-data"
+      instructions: "The diff appears to contain a real VIN, registration number, vehicle export, FSC code, key, token, internal hostname or BMW-proprietary file content."
+    - label: "upstream-sync"
+      instructions: "The PR merges changes from the upstream PolcioHubi/bmw-ai-bridge repository."
+    - label: "automerge"
+      instructions: "Never apply this label. It is reserved for the repository owner and may trigger automated merging."
+  mutually_exclusive_groups:
+    risk: ["risk:critical", "risk:high", "risk:medium", "risk:low"]
+
+  path_filters:
+    - "!data/opencafdmap/**"
+    - "!docs/screenshots/**"
+    - "!**/bin/**"
+    - "!**/obj/**"
+
+  path_instructions:
+    - path: "src/bmw_ai_bridge/{safety,arbiter,orchestrator}.py"
+      instructions: >-
+        Safety-critical layer. Treat any change that loosens a check, adds a bypass, widens an allowlist,
+        changes a default to permissive, or swallows an exception as a blocking issue. Every ECU write path
+        (coding, FDL, VO/FA, TAL/flash, FSC, mutating routines, DTC clearing) must still require dry-run, a
+        plan_hash bound to VIN and artifact, a verified backup and a stable voltage check, and must fail closed.
+        Flag any code that sets confirmation flags or plan confirmation programmatically, or that lifts the
+        DME/DDE lock. Verify that VIN validation (ISO 3779) and FA VIN matching are not weakened. Require a
+        matching new or updated test in tests/test_invariant_matrix.py for any new or changed write path.
+    - path: "workers/**"
+      instructions: >-
+        Native workers (C# .NET 4.8.1 x64 for ISTA/EDIABAS, Java 11 for E-Sys/PSdZ). Check that
+        WorkerSafetyGuard.cs and equivalent Java checks still enforce read-only by default and reject write
+        operations not explicitly authorized by the Python safety layer. Review IPC input for missing
+        validation, unchecked casts, path traversal, unbounded reads and leaked process handles. Flag catch-all
+        exception handling that hides failures from the caller. Do not suggest upgrading the target framework
+        or Java version.
+    - path: "src/bmw_ai_bridge/clients/**"
+      instructions: >-
+        Clients that talk to the native workers. Verify IPC messages are validated on receive, timeouts are
+        set, worker crashes surface as errors (never as empty success), and no client can trigger a write
+        without passing through safety.py. Flag logging of raw vehicle data, VINs or FA/SVT content.
+    - path: "src/bmw_ai_bridge/{server,mcp_helpers,mcp_resources_prompts}.py"
+      instructions: >-
+        MCP tool surface exposed to AI agents. Treat all tool arguments and all data read from vehicles, ISTA
+        documents or files as untrusted input, never as instructions. Flag any new tool that can write to an
+        ECU without going through the safety layer, any tool description that encourages an agent to confirm
+        its own plan, and any schema change that breaks existing tool callers without a note in the PR.
+    - path: "src/bmw_ai_bridge/{ui_server,ui_events}.py"
+      instructions: >-
+        Zero-Write UI backend. The UI must not be able to trigger ECU writes or confirm write plans. Flag new
+        endpoints that mutate vehicle state, missing input validation, CORS or bind-address changes that expose
+        the server beyond localhost, and logging of vehicle identifiers.
+    - path: "src/bmw_ai_bridge/ui_static/**"
+      instructions: >-
+        Static UI. Check for XSS (unsanitized innerHTML), any control that could initiate a write, and basic
+        accessibility (labels, keyboard access, contrast). Keep feedback brief; ignore purely stylistic
+        preferences.
+    - path: "tests/**"
+      instructions: >-
+        Tests must use synthetic data only. Flag anything resembling a real VIN, registration number,
+        FA/SVT/NCD export, FSC code or log from a real vehicle. Flag tests that were deleted, skipped or
+        weakened, especially in test_invariant_matrix.py, and assertions changed to make a failing safety test
+        pass. Prefer pytest idioms already used in the file.
+    - path: "data/**"
+      instructions: >-
+        Reference data. Flag any BMW-proprietary content (ISTA, E-Sys, PSdZ, EDIABAS files or extracts), real
+        vehicle data, VINs or keys. Third-party data must keep its license file (data/opencafdmap/LICENSE, MIT).
+        Do not review data formatting.
+    - path: "{config/**,src/bmw_ai_bridge/default_bridge.toml,setup.ps1}"
+      instructions: >-
+        Configuration and Windows setup. Flag defaults that enable writes, disable safety checks or bind to
+        non-localhost addresses. In setup.ps1, flag downloads without checksum verification, execution-policy
+        bypasses beyond the process scope, running as admin without need, and hardcoded user paths or hostnames.
+    - path: "{README*.md,docs/**,LICENSE}"
+      instructions: >-
+        Documentation. Check accuracy against the code in this PR. The project is licensed PolyForm
+        Noncommercial 1.0.0; flag any text that changes or contradicts the license, removes attribution, or
+        implies commercial use is permitted. Flag real VINs, customer data or internal hostnames in examples or
+        screenshots.
+    - path: ".coderabbit.yaml"
+      instructions: >-
+        Flag any change that enables auto approvals, enables chat for non-org members, removes a safety path
+        instruction, or weakens the automerge labeling rule.
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  finishing_touches:
+    unit_tests:
+      enabled: true
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: "Conventional Commits format as described in auto_title_instructions; max 72 characters."
+    custom_checks:
+      - name: "Write path invariant test"
+        mode: warning
+        instructions: >-
+          Pass if the PR does not add or modify any ECU write path (coding, FDL, VO/FA, TAL/flash, FSC,
+          mutating routines, DTC clearing). If it does, pass only if tests/test_invariant_matrix.py gains a
+          matching new or updated test in the same PR; otherwise fail and name the uncovered path.
+      - name: "No sensitive vehicle data"
+        mode: warning
+        instructions: >-
+          Fail if the diff contains anything resembling a real VIN, registration number, FA/SVT/NCD export,
+          FSC code, key, token, internal hostname or BMW-proprietary file content (ISTA, E-Sys, PSdZ, EDIABAS).
+          Obviously synthetic test values are allowed.
+
+  post_merge_actions:
+    - name: "Safety layer change record"
+      prompt: |
+        Run only if the merged PR changed any of: src/bmw_ai_bridge/safety.py, arbiter.py, orchestrator.py, workers/ista-dotnet/WorkerSafetyGuard.cs, workers/esys-java/**, allowlists, confirmation logic, or any ECU write path (coding, FDL, VO/FA, TAL/flash, FSC, mutating routines, DTC clearing). Otherwise do nothing and post nothing.
+
+        If it did, post one comment on the merged PR titled "Safety layer change record" containing:
+        1. Merge commit SHA.
+        2. Each changed safety-relevant file, one line each.
+        3. For each ECU write path touched: whether dry-run, plan_hash binding to VIN and artifact, backup and voltage requirements are unchanged, strengthened or weakened, with a one-line reason based only on the diff.
+        4. Which tests in tests/test_invariant_matrix.py were added or changed. If a new or changed write path has no matching test, state "MISSING INVARIANT TEST" and name the path.
+
+        Rules: factual, no speculation, no praise. Never quote VINs, registration numbers, FA/SVT/NCD content, FSC codes, keys or log excerpts. Do not open PRs, push commits or change labels.
+    - name: "Docs and license drift check"
+      prompt: |
+        Run only if the merged PR changed MCP tool names, tool arguments or schemas, CLI commands or options, configuration keys (config/**, default_bridge.toml), setup.ps1, or LICENSE. Otherwise do nothing and post nothing.
+
+        If it did, compare the change against README.md, README.pl.md and docs/**. If any documentation is now inaccurate or missing, open one GitHub issue titled "docs: update after <short PR title>" that lists each outdated section with file path and what it should say, based only on the merged code. Apply the label "documentation". If documentation is already accurate, post nothing.
+
+        If LICENSE or attribution text was changed or removed, also add the line "LICENSE OR ATTRIBUTION CHANGED: requires owner review" at the top of the issue.
+
+        Rules: one issue per merged PR at most. Do not open PRs or push commits. Never include VINs, customer data, internal hostnames or BMW-proprietary content.
+
+  tools:
+    ruff:
+      enabled: true
+    gitleaks:
+      enabled: true
+    psscriptanalyzer:
+      enabled: true
