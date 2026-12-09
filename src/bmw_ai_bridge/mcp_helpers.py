@@ -91,7 +91,7 @@ _READ_ONLY_EXACT_JOBS = frozenset({
     "STATUS_GLUEHSTEUERGERAET",
     "STATUS_EDR_READ_PUBLIC_DATA_1",
     "STATUS_EDR_READ_PUBLIC_DATA_2",
-    # Verified E-series (BN2000) PRG read-only measurement jobs (komb60/87, dsc_87/e65, gs19*, msv/msd/dde)
+    # Verified E-series (BN2000) & universal KOMBI/CAS PRG read-only measurement jobs
     "STATUS_KLEMMENSPANNUNG",
     "STATUS_BATTERIESPANNUNG",
     "STATUS_RADGESCHWINDIGKEIT",
@@ -100,6 +100,9 @@ _READ_ONLY_EXACT_JOBS = frozenset({
     "STATUS_DREHZAHL",
     "STATUS_KUEHLMITTELTEMPERATUR",
     "STATUS_OELTEMPERATUR",
+    "STATUS_GWSZ_ANZEIGE",
+    "STATUS_ABSOLUTER_GWSZ",
+    "STATUS_KILOMETERSTAND",
 })
 
 # Strict allowlist of read-only BMW TestAutomation.exe actions (100% synced with C# WorkerSafetyGuard!)
@@ -181,41 +184,81 @@ _TA_ACTION_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _TA_DOTNET_TYPE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_.]*)?$")
 
 
+_TA_CONFIG_ACTION_META_KEYS = frozenset({
+    "actiontype",
+    "type",
+    "$type",
+    "name",
+    "actionname",
+    "parameters",
+    "actionparameters",
+    "id",
+    "description",
+    "comment",
+    "enabled",
+    "timeout",
+    "timeoutms",
+    "timeoutsec",
+    "continueonerror",
+    "order",
+    "globalactions",
+    "actions",
+    "subactions",
+})
+
+
 def _is_safe_ro_config_change_action(obj: dict[str, Any]) -> bool:
     """Allows ConfigurationChangeAction as read-only ONLY for benign VCI/OPAPI/ApiMode keys without restart/programming overrides."""
     lower_map = {str(k).lower(): v for k, v in obj.items()}
-    params = lower_map.get("parameters")
-    if params is None:
+    # Inspect Parameters, ActionParameters, AND any non-meta sibling keys directly on the action object
+    # so omitting Parameters (or using ActionParameters) cannot bypass restart/programming/forbidden key checks!
+    sources: list[dict[str, Any]] = []
+    for pkey in ("parameters", "actionparameters"):
+        if pkey in lower_map and lower_map[pkey] is not None:
+            pv = lower_map[pkey]
+            if not isinstance(pv, dict):
+                return False
+            if pv:
+                sources.append({str(k).lower(): v for k, v in pv.items()})
+    sibling_map = {k: v for k, v in lower_map.items() if k not in _TA_CONFIG_ACTION_META_KEYS}
+    if sibling_map:
+        sources.append(sibling_map)
+    if not sources:
         return True
 
-    if not isinstance(params, dict):
-        return False
-    p_low = {str(k).lower(): v for k, v in params.items()}
-    if "restartfzgsimulation" in p_low:
-        rv = p_low["restartfzgsimulation"]
-        if rv is not None and rv is not False:
-            if not (isinstance(rv, str) and rv.strip().lower() in ("", "false", "0")):
-                return False
     items: list[tuple[str, Any]] = []
-    if "key" in p_low:
-        items.append((str(p_low.get("key") or ""), p_low.get("value")))
-    if "configuration" in p_low:
-        cfg_v = p_low["configuration"]
-        if isinstance(cfg_v, dict):
-            items.extend((str(k), v) for k, v in cfg_v.items())
-        elif isinstance(cfg_v, list):
-            for entry in cfg_v:
-                if not isinstance(entry, dict):
+    for p_low in sources:
+        if "restartfzgsimulation" in p_low:
+            rv = p_low["restartfzgsimulation"]
+            if rv is not None and rv is not False:
+                if not (isinstance(rv, str) and rv.strip().lower() in ("", "false", "0")):
                     return False
-                e_low = {str(k).lower(): v for k, v in entry.items()}
-                items.append((str(e_low.get("key") or ""), e_low.get("value")))
-        else:
+        if "key" in p_low:
+            items.append((str(p_low.get("key") or ""), p_low.get("value")))
+        if "configuration" in p_low:
+            cfg_v = p_low["configuration"]
+            if isinstance(cfg_v, dict):
+                items.extend((str(k), v) for k, v in cfg_v.items())
+            elif isinstance(cfg_v, list):
+                for entry in cfg_v:
+                    if not isinstance(entry, dict):
+                        return False
+                    e_low = {str(k).lower(): v for k, v in entry.items()}
+                    if set(e_low.keys()) - {"key", "value"}:
+                        return False
+                    items.append((str(e_low.get("key") or ""), e_low.get("value")))
+            else:
+                return False
+        has_key_field = "key" in p_low
+        for k, v in p_low.items():
+            if k in ("restartfzgsimulation", "configuration", "key"):
+                continue
+            if k == "value" and has_key_field:
+                continue
+            items.append((str(k), v))
+    for ck, cv in items:
+        if isinstance(cv, (dict, list)):
             return False
-    for k, v in p_low.items():
-        if k in ("restartfzgsimulation", "configuration", "key", "value"):
-            continue
-        items.append((str(k), v))
-    for ck, _ in items:
         kl = ck.strip().lower()
         if not kl:
             return False
@@ -226,9 +269,9 @@ def _is_safe_ro_config_change_action(obj: dict[str, Any]) -> bool:
     return True
 
 
-
 _TA_TARGET_IP_KEY_TOKENS = (
     "enetip",
+    "icomip",
     "vci_ip",
     "vciip",
     "remotehost",
@@ -253,13 +296,55 @@ def _normalize_ta_interface_family(raw: str) -> str:
     s = (raw or "").strip().lower()
     if not s:
         return ""
-    if s in ("enet", "ethernet", "enet_local", "enet_direct"):
+    if s in ("enet", "ethernet", "doip", "enet_local", "enet_direct"):
         return "enet"
     if s in ("icom", "icom_dcan", "icom_enet", "icom_next", "icom_direct", "icom_p", "icom_d", "icom_vcpi", "icom_doip"):
         return "icom"
     if s in ("ediabas", "dcan", "kdcan", "k+dcan", "kcan", "obd", "std:obd", "omitec", "serial"):
         return "ediabas"
+    if s == "ivm":
+        return "ivm"
     return s
+
+
+def _extract_host_only(raw_val: str) -> str:
+    """Extracts normalized hostname/IP (supporting IPv4, IPv6, [IPv6]:port, scheme://host:port/path)."""
+    s = (raw_val or "").strip()
+    if not s:
+        return ""
+    s_no_scheme = re.sub(r"^(?:tcp|http|https)://", "", s, flags=re.IGNORECASE)
+    # Strip path/query/fragment first
+    authority = re.split(r"[/?#]", s_no_scheme, maxsplit=1)[0].strip()
+    if not authority:
+        return ""
+    # Reject userinfo (@), whitespace, or control chars to prevent URL authority host confusion
+    if "@" in authority or any(ch.isspace() or ord(ch) < 32 for ch in authority):
+        return ""
+    # Bracketed IPv6: [fe80::1]:6801 or [::1]
+    if authority.startswith("["):
+        end_br = authority.find("]")
+        if end_br <= 1:
+            return ""
+        suffix = authority[end_br + 1 :]
+        if suffix:
+            if not re.fullmatch(r":\d{1,5}", suffix):
+                return ""
+            port_n = int(suffix[1:])
+            if not (1 <= port_n <= 65535):
+                return ""
+        return authority[1:end_br].strip().lower()
+    # Bare IPv6 (contains >= 2 colons, e.g. fe80::1)
+    if authority.count(":") >= 2:
+        return authority.lower()
+    # Leading colon (e.g. ":6801") -> empty host!
+    if authority.startswith(":"):
+        return ""
+    if ":" in authority:
+        host_part, port_part = authority.split(":", 1)
+        if not re.fullmatch(r"\d{1,5}", port_part) or not (1 <= int(port_part) <= 65535):
+            return ""
+        return host_part.strip().lower()
+    return authority.strip().lower()
 
 
 def validate_test_automation_target_binding(
@@ -287,7 +372,7 @@ def validate_test_automation_target_binding(
     except Exception as exc:
         return f"TestAutomation config '{cfg_path.name}' is unreadable or invalid JSON: {exc}"
 
-    exp_ip = re.sub(r"^(?:tcp|http|https)://", "", (expected_ip or "").strip(), flags=re.IGNORECASE).split(":", 1)[0].split("/", 1)[0].strip().lower()
+    exp_ip = _extract_host_only(expected_ip)
     exp_vin = (expected_vin or "").strip().upper()
     exp_iface_fam = _normalize_ta_interface_family(expected_interface)
     violations: list[str] = []
@@ -306,14 +391,14 @@ def validate_test_automation_target_binding(
                     f"Config key '{ks}' uses wildcard '{vs}', which bypasses arbiter-locked target IP binding."
                 )
                 return
-            host = re.sub(r"^(?:tcp|http|https)://", "", vs, flags=re.IGNORECASE).split(":", 1)[0].split("/", 1)[0].strip().lower()
+            host = _extract_host_only(vs)
             if not exp_ip:
                 violations.append(
                     f"Config key '{ks}' specifies target IP '{vs}', but no expected vehicle IP is bound to the arbiter lease."
                 )
-            elif host and host != exp_ip:
+            elif not host or host != exp_ip:
                 violations.append(
-                    f"Config key '{ks}' targets IP '{host}', which does NOT match arbiter-locked target IP '{exp_ip}'."
+                    f"Config key '{ks}' targets IP '{host or vs}', which does NOT match arbiter-locked target IP '{exp_ip}'."
                 )
         elif any(tok in kl for tok in _TA_TARGET_IFACE_KEY_TOKENS):
             if vs.upper() in ("AUTODETECT", "AUTO"):
@@ -326,7 +411,10 @@ def validate_test_automation_target_binding(
                 violations.append(
                     f"Config key '{ks}' selects VCI interface '{vs}', but no expected interface is bound to the arbiter lease."
                 )
-            elif cfg_fam != exp_iface_fam:
+            elif not (
+                cfg_fam == exp_iface_fam
+                or (cfg_fam == "ivm" and exp_iface_fam in ("enet", "icom"))
+            ):
                 violations.append(
                     f"Config key '{ks}' selects VCI interface '{vs}' (family '{cfg_fam}'), which does NOT match arbiter-locked interface '{expected_interface}' (family '{exp_iface_fam}')."
                 )
@@ -413,6 +501,11 @@ def validate_test_automation_target_binding(
             for item in node:
                 if isinstance(item, (dict, list)):
                     _walk(item, depth + 1)
+                elif isinstance(item, str):
+                    vs = item.strip()
+                    if "\x00" in vs or vs.replace("/", "\\").startswith("\\\\"):
+                        violations.append(f"Config array contains disallowed UNC/unsafe path '{vs}'.")
+                        return
 
     _walk(data)
     if violations:
@@ -521,11 +614,18 @@ def classify_test_automation_config(
                         return False
                     action_names.append(vs)
                 found_action_here = True
+            if "actionname" in lower_map:
+                v_an = lower_map["actionname"]
+                if not isinstance(v_an, str) or not v_an.strip():
+                    return False
+                ans = v_an.strip()
+                if not _TA_ACTION_IDENT_RE.fullmatch(ans):
+                    return False
+                action_names.append(ans)
+                found_action_here = True
             if in_action_list:
-                for nk in ("name", "actionname"):
-                    if nk not in lower_map:
-                        continue
-                    v_name = lower_map[nk]
+                if "name" in lower_map:
+                    v_name = lower_map["name"]
                     if not isinstance(v_name, str) or not v_name.strip():
                         return False
                     ns = v_name.strip()
@@ -547,13 +647,13 @@ def classify_test_automation_config(
                     declared_low.add(dt_leaf)
             if "configurationchangeaction" in declared_low and not _is_safe_ro_config_change_action(obj):
                 saw_unsafe_config_change = True
-            for sub_k in ("globalactions", "actions", "subactions"):
-                if sub_k in lower_map:
-                    if not _collect(lower_map[sub_k], in_action_list=True, depth=depth + 1):
+            action_list_keys = ("globalactions", "actions", "subactions", "preactions", "postactions", "steps", "tasks", "children")
+            for sub_k, sub_v in lower_map.items():
+                if sub_k in action_list_keys:
+                    if not _collect(sub_v, in_action_list=True, depth=depth + 1):
                         return False
-            for veh_k in ("vehiclesactions", "vehicleactions"):
-                if veh_k in lower_map:
-                    if not _collect(lower_map[veh_k], in_action_list=False, depth=depth + 1):
+                elif isinstance(sub_v, (dict, list)):
+                    if not _collect(sub_v, in_action_list=False, depth=depth + 1):
                         return False
         elif isinstance(obj, list):
             for item in obj:
@@ -1107,11 +1207,15 @@ def wrap_tool_errors(fn: Callable[..., str] | None = None, *, observer: Any = No
                 },
             )
         except BusConflictError as e:
-            out = err_response(
-                "ERR_BUS_CONFLICT",
-                str(e),
-                remediation="Wait for the active bus operation to finish or close persistent E-Sys server connection via esys_ecu_advanced(batch_command='server_close').",
-            )
+            unres_latch = getattr(e, "_bmw_unresolved_latch", None)
+            if isinstance(unres_latch, dict):
+                out = _unresolved_latch_err_response(e, unres_latch)
+            else:
+                out = err_response(
+                    "ERR_BUS_CONFLICT",
+                    str(e),
+                    remediation="Wait for the active bus operation to finish or close persistent E-Sys server connection via esys_ecu_advanced(batch_command='server_close').",
+                )
         except TimeoutError as e:
             unres_latch = getattr(e, "_bmw_unresolved_latch", None)
             if isinstance(unres_latch, dict):

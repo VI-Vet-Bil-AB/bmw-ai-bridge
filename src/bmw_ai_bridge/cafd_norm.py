@@ -9,7 +9,18 @@ _HEX8_OPT_0X_RE = re.compile(r"^(?:0x)?([0-9A-Fa-f]{8})$", re.IGNORECASE)
 _CAFD_DOT_CAF_RE = re.compile(r"(?:^|[^0-9A-Fa-f])([0-9A-Fa-f]{8})\.caf\.", re.IGNORECASE)
 _CAFD_EXPLICIT_RE = re.compile(r"(?:^|[^0-9A-Fa-f])cafd[_-]?(?:0x)?([0-9A-Fa-f]{8})(?:$|[^0-9A-Fa-f])", re.IGNORECASE)
 _CAFD_FALLBACK_RE = re.compile(r"(?:^|[^0-9A-Fa-f])(?:cafd[_-]?)?(?:0x)?([0-9A-Fa-f]{8})(?:\.caf\.|[_.\-]|[^0-9A-Fa-f]|$)", re.IGNORECASE)
-_CAFD_VER_RE = re.compile(r"\.caf\.(\d{1,3})_(\d{1,3})_(\d{1,3})\b", re.IGNORECASE)
+_CAFD_VER_DOT_CAF_RE = re.compile(
+    r"\.caf\.(\d{1,3})[_.\-](\d{1,3})[_.\-](\d{1,3})(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_CAFD_VER_EXPLICIT_RE = re.compile(
+    r"(?:^|[^0-9A-Fa-f])cafd[_-]?[0-9A-Fa-f]{8}[_.\-](\d{1,3})[_.\-](\d{1,3})[_.\-](\d{1,3})(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_CAFD_VER_FALLBACK_RE = re.compile(
+    r"(?:^|[^0-9A-Fa-f])[0-9A-Fa-f]{8}[_.\-](\d{1,3})[_.\-](\d{1,3})[_.\-](\d{1,3})(?![0-9A-Za-z])",
+    re.IGNORECASE,
+)
 
 _BIN_MASK_RE = re.compile(r"^[01]+b$", re.IGNORECASE)
 _EXPLICIT_BIN_MASK_RE = re.compile(r"^0b[01]+$", re.IGNORECASE)
@@ -40,17 +51,24 @@ def extract_cafd_id(raw: str) -> str:
 
 
 def extract_cafd_version(raw: str) -> tuple[int, int, int] | None:
-    """Extracts `(main, sub, patch)` integer version tuple from e.g. 'cafd_00007083.caf.031_020_010'."""
-    m = _CAFD_VER_RE.search(raw or "")
-    if not m:
+    """Extracts `(main, sub, patch)` integer version tuple (0..255 each) from e.g. 'cafd_00007083.caf.031_020_010'."""
+    s = (raw or "").strip()
+    if not s:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    parts = [seg for seg in re.split(r"[/\\]+", s) if seg]
+    base = parts[-1] if parts else s
+    for pat in (_CAFD_VER_DOT_CAF_RE, _CAFD_VER_EXPLICIT_RE, _CAFD_VER_FALLBACK_RE):
+        for m in pat.finditer(base):
+            ma, su, pa = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 0 <= ma <= 255 and 0 <= su <= 255 and 0 <= pa <= 255:
+                return (ma, su, pa)
+    return None
 
 
 def extract_cafd_version_str(raw: str) -> str:
     """Extracts `'031_020_010'` version string from e.g. 'cafd_00007083.caf.031_020_010', or ''."""
-    m = _CAFD_VER_RE.search(raw or "")
-    return f"{m.group(1)}_{m.group(2)}_{m.group(3)}" if m else ""
+    ver = extract_cafd_version(raw)
+    return f"{ver[0]:03d}_{ver[1]:03d}_{ver[2]:03d}" if ver is not None else ""
 
 
 def normalize_did(raw: Any, *, with_prefix: bool = False, strict: bool = True) -> str:

@@ -39,7 +39,7 @@ _DIESEL_DDE_NUMERIC_RE = re.compile(r"^d[4-9]\d")
 FUNCTIONAL_BROADCAST_SGBDS = {
     "f01", "f01bn2k", "g_fxx", "d_exx", "g_obd", "obd", "obdoneds", "obdonuds",
     "e60", "e65", "e70", "e81", "e87", "e89x", "e90", "r56",
-    "rr1", "rr1_2020", "x_k001", "x_ks01", "x_x001",
+    "rr1", "rr1_2020", "x_k001", "x_ks01", "x_x001", "mrk24", "mrkh2", "messemod",
     "security", "01swt", "00swtkwp",
 }
 _SAFE_SGBD_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -366,6 +366,18 @@ def validate_fa_svt_vin_binding(
                 "target_vin": tgt_vin,
             }
         svt_vins = extract_svt_xml_vins(svt_root)
+        if len(svt_vins) > 1:
+            return cur_fa_vin, {
+                "ok": False,
+                "blocked_by_safety": True,
+                "error_code": "ERR_VIN_MISMATCH",
+                "error": (
+                    f"SVT XML ({svt_p.name}) contains multiple conflicting VINs ({svt_vins}); "
+                    f"refusing cross-vehicle {op_label}."
+                ),
+                "svt_xml_vins": svt_vins,
+                "target_vin": tgt_vin,
+            }
         if tgt_vin and is_valid_vin(tgt_vin):
             svt_err = svt_vins_match_target(svt_vins, tgt_vin)
             if svt_err:
@@ -461,10 +473,11 @@ class ExecutionPlanRecord:
 
 
 _STANDSTILL_CRITICAL_SGBD_PREFIXES = (
-    "dsc", "g_dsc", "d_dsc", "emf", "g_emf", "d_emf", "epb", "egs", "g_egs", "d_egs",
-    "gsb", "gsz", "gsaw", "dkg", "vdp", "icm", "eps", "vdm", "lmv", "vgsg", "ehc", "mrabs", "g_mrabs",
+    "dsc", "g_dsc", "d_dsc", "emf", "g_emf", "d_emf", "epb", "ib_", "vip_",
+    "egs", "g_egs", "d_egs", "gs1", "gs2", "gs3", "gs8", "gsb", "gsd_", "gsf", "gsge", "gsma", "gsz", "gsaw", "dkg",
+    "vdp", "icm", "eps", "vdm", "lmv", "vgsg", "ehc", "mrabs", "g_mrabs",
     "cas", "g_cas", "d_cas", "fem", "bdc", "bcp", "zgm", "zgw", "g_zgw", "d_zgm",
-    "airbag", "g_airbag", "d_sim", "acsm", "mrs", "sas", "g_sas", "kafas", "g_kafas",
+    "airbag", "g_airbag", "d_sim", "sim", "acsm", "mrs", "sas", "g_sas", "kafas", "g_kafas",
 )
 _STANDSTILL_CRITICAL_JOB_TOKENS = (
     "EPB", "EMF", "BREMS", "BRAKE", "WORKSHOP", "WERKSTATT", "ENTLUEFT", "ENTL", "BLEED",
@@ -1001,6 +1014,7 @@ class SafetyGate:
             data.get("partial")
             or data.get("ncd_partial_failure")
             or data.get("extras_partial_failure")
+            or data.get("dtc_partial_failure")
             or data.get("isteps_partial")
             or data.get("svt_direct_read_failed")
         )
@@ -1638,7 +1652,6 @@ class SafetyGate:
             )
             checks.append({"name": "target_ecus_syntax", "ok": False, "invalid_ecus": invalid_ecu_targets})
         hit_dme_addrs = sorted(protected_dme_set & norm_targets)
-        targets_dme_addr = bool(hit_dme_addrs)
         sgbd_candidates = list(pre_sgbd_candidates)
         is_broadcast = any(is_functional_broadcast_sgbd(sg) for sg in sgbd_candidates)
         any_dme_sgbd = bool(discovered_dme_sgbd) or any(is_dme_sgbd(sg) for sg in sgbd_candidates)
@@ -1653,6 +1666,12 @@ class SafetyGate:
             and not is_broadcast
             and (all_jobs_safe_dme or bool(safe_dme_maintenance))
         )
+        targets_dme_addr = (
+            dme_prot_enabled
+            and risk in ("service_actuation", "coding", "flash", "fsc", "security_lifecycle")
+            and bool(hit_dme_addrs)
+            and not is_safe_dme_maint_allowed
+        )
         targets_dme_sgbd = (
             dme_prot_enabled
             and risk in ("service_actuation", "coding", "flash", "fsc", "security_lifecycle")
@@ -1660,7 +1679,7 @@ class SafetyGate:
             and not is_safe_dme_maint_allowed
         )
 
-        if risk in ("flash", "security_lifecycle", "coding", "fsc") or targets_dme_sgbd or targets_dme_addr or (any_dme_sgbd and risk == "service_actuation"):
+        if risk in ("flash", "security_lifecycle", "coding", "fsc") or targets_dme_sgbd or targets_dme_addr or ((any_dme_sgbd or bool(hit_dme_addrs)) and risk == "service_actuation"):
             if (targets_dme_addr or targets_dme_sgbd) and not allow_dme_flash:
                 hit_str = ", ".join(f"0x{a.upper()}" for a in hit_dme_addrs) if hit_dme_addrs else "/".join(protected_labels)
                 sg_lbl = target_sgbd or fallback_sgbd
@@ -1672,7 +1691,7 @@ class SafetyGate:
                 checks.append({"name": "dme_protection", "ok": False, "protected_ecus": protected_labels, "matched_ecus": [f"0x{a.upper()}" for a in hit_dme_addrs]})
             else:
                 mode_lbl = (
-                    "safe_dme_maintenance" if (any_dme_sgbd and is_safe_dme_maint_allowed and not allow_dme_flash)
+                    "safe_dme_maintenance" if ((any_dme_sgbd or bool(hit_dme_addrs)) and is_safe_dme_maint_allowed and not allow_dme_flash)
                     else ("explicit_override" if allow_dme_flash else ("excluded_via_talfilter" if risk == "flash" else "not_targeted"))
                 )
                 checks.append({
