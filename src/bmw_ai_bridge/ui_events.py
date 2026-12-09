@@ -196,14 +196,35 @@ def narrate_mcp_event(
         detail_pl = "Przegląd pinoutów, połączeń magistrali i schematu SVG."
         if kw.get("export_stream_id") is not None:
             sid_str = str(kw["export_stream_id"]).strip()
-            auto_follow = {"type": "wiring", "stream_id": sid_str, "title": f"Schemat SSP stream {sid_str}"}
+            if stage == "end" and res.get("ok"):
+                raw_out_p = str(res.get("output_path") or res.get("export_path") or res.get("saved_path") or "").strip()
+                media_fname = Path(raw_out_p).name if raw_out_p else ""
+                if not media_fname:
+                    ext = str(res.get("ext") or res.get("format") or "svg").strip().lstrip(".").lower() or "svg"
+                    media_fname = f"ista_stream_{sid_str}.{ext}"
+                auto_follow = {
+                    "type": "wiring",
+                    "stream_id": sid_str,
+                    "media_filename": media_fname,
+                    "title": f"Schemat SSP stream {sid_str}",
+                }
         elif stage == "end" and res.get("ok"):
             top_doc = ""
+            top_dtype = ""
+            top_source_db = ""
             top_matches = res.get("matches") or res.get("results") or []
             if isinstance(top_matches, list) and top_matches and isinstance(top_matches[0], dict):
                 top_doc = str(top_matches[0].get("doc_id") or top_matches[0].get("id") or "").strip()
+                top_dtype = str(top_matches[0].get("doc_type") or top_matches[0].get("info_type") or "").strip().upper()
+                top_source_db = str(top_matches[0].get("source_db") or "").strip()
             if top_doc:
-                auto_follow = {"type": "wiring", "doc_id": top_doc, "title": f"Schemat SSP {top_doc}"}
+                is_ssp_hit = (not top_dtype) or ("SSP" in top_dtype)
+                auto_follow = {
+                    "type": "wiring" if is_ssp_hit else "document",
+                    "doc_id": top_doc,
+                    **({"source_db": top_source_db} if top_source_db else {}),
+                    "title": f"{'Schemat SSP' if is_ssp_hit else 'Dokument ISTA+'} {top_doc}",
+                }
             elif w_ref:
                 auto_follow = {"type": "wiring", "query": w_ref, "title": f"Schemat SSP ({w_ref})"}
         elif w_ref:
@@ -279,13 +300,78 @@ def narrate_mcp_event(
         }[t]
         detail_pl = "Analiza offline plików E-Sys."
         if t == "esys_diff_compare" and stage == "end" and res.get("ok"):
-            raw_diffs = res.get("diffs") or res.get("differences") or []
+            raw_diffs = res.get("diffs") or res.get("differences")
+            norm_diffs: list[dict[str, Any]] = []
+            diff_total: int | None = res.get("diff_count")
+            if isinstance(raw_diffs, list):
+                norm_diffs = [d for d in raw_diffs if isinstance(d, dict)]
+            elif any(k in res for k in ("added_ecus", "removed_ecus", "changed_ecus")):
+                for item in res.get("added_ecus") or []:
+                    norm_diffs.append({"group": "SVT", "key": str(item.get("diag_addr") or item.get("base_variant") or item) if isinstance(item, dict) else str(item), "before": "—", "after": "ADDED"})
+                for item in res.get("removed_ecus") or []:
+                    norm_diffs.append({"group": "SVT", "key": str(item.get("diag_addr") or item.get("base_variant") or item) if isinstance(item, dict) else str(item), "before": "PRESENT", "after": "REMOVED"})
+                for item in res.get("changed_ecus") or []:
+                    if isinstance(item, dict):
+                        cbc = item.get("changes_by_class")
+                        if isinstance(cbc, dict) and cbc:
+                            for cls_name, cls_diff in cbc.items():
+                                if isinstance(cls_diff, dict):
+                                    b_list = cls_diff.get("a") or cls_diff.get("before") or cls_diff.get("removed") or []
+                                    a_list = cls_diff.get("b") or cls_diff.get("after") or cls_diff.get("added") or []
+                                    b_str = ", ".join(str(x) for x in b_list) if isinstance(b_list, list) else str(b_list)
+                                    a_str = ", ".join(str(x) for x in a_list) if isinstance(a_list, list) else str(a_list)
+                                    norm_diffs.append({
+                                        "group": f"{item.get('diag_addr') or 'SVT'} {item.get('base_variant') or ''}".strip(),
+                                        "key": str(cls_name),
+                                        "before": b_str or "—",
+                                        "after": a_str or "—",
+                                    })
+                        else:
+                            norm_diffs.append({"group": str(item.get("diag_addr") or "SVT"), "key": str(item.get("base_variant") or item.get("ecu") or "ECU"), "before": str(item.get("before") or item.get("removed_sgbmids") or ""), "after": str(item.get("after") or item.get("added_sgbmids") or "")})
+                if diff_total is None:
+                    diff_total = len(norm_diffs)
+            elif isinstance(res.get("fa_diff"), dict):
+                fd = res["fa_diff"]
+                for hk, hv in (fd.get("header_changes") or {}).items():
+                    if isinstance(hv, dict):
+                        norm_diffs.append({"group": "FA_HEADER", "key": str(hk), "before": str(hv.get("before", "")), "after": str(hv.get("after", ""))})
+                for code_k, grp_lbl, is_add in (
+                    ("added_sa", "SA", True), ("removed_sa", "SA", False),
+                    ("added_e", "E-WORD", True), ("removed_e", "E-WORD", False),
+                    ("added_ho", "HO-WORD", True), ("removed_ho", "HO-WORD", False),
+                ):
+                    for c_val in fd.get(code_k) or []:
+                        if isinstance(c_val, dict):
+                            code_s = str(c_val.get("code") or "")
+                            name_s = str(c_val.get("name_en") or c_val.get("name") or "").strip()
+                            lbl_s = f"{code_s} ({name_s})" if (code_s and name_s) else (code_s or name_s or str(c_val))
+                        else:
+                            lbl_s = str(c_val)
+                        norm_diffs.append({"group": grp_lbl, "key": lbl_s, "before": "—" if is_add else lbl_s, "after": lbl_s if is_add else "—"})
+                if diff_total is None:
+                    diff_total = len(norm_diffs)
+            elif isinstance(res.get("lines"), list):
+                for ln in res["lines"]:
+                    if isinstance(ln, dict):
+                        cats = ln.get("categories")
+                        cats_str = ", ".join(str(x) for x in cats) if isinstance(cats, list) else str(cats or ln.get("category") or "")
+                        sgbms = ln.get("sgbmids")
+                        sgbms_str = ", ".join(str(x) for x in sgbms) if isinstance(sgbms, list) else str(sgbms or "")
+                        norm_diffs.append({
+                            "group": str(ln.get("diag_addr") or "TAL"),
+                            "key": str(ln.get("base_variant") or ln.get("category") or "line"),
+                            "before": cats_str or str(ln.get("status") or ""),
+                            "after": sgbms_str or cats_str,
+                        })
+                if diff_total is None:
+                    raw_lc = res.get("line_count")
+                    diff_total = int(raw_lc) if isinstance(raw_lc, int) else len(norm_diffs)
             auto_follow = {
                 "type": "diff",
                 "title": f"Porównanie {kw.get('mode') or 'NCD/SVT'}",
                 "mode": kw.get("mode") or "",
-                "diff_count": res.get("diff_count") if res.get("diff_count") is not None else len(raw_diffs),
-                "differences": raw_diffs[:50],
+                "diff_count": diff_total if diff_total is not None else len(norm_diffs),
+                "differences": norm_diffs[:50],
                 "export_path": res.get("export_path") or "",
             }
     elif t == "esys_coding_execute":
@@ -410,9 +496,88 @@ class McpUiEventBus:
     def _ensure_dir(self) -> None:
         self.audit_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _sanitize_json_strict(obj: Any) -> Any:
+        import math as _math
+        if isinstance(obj, float):
+            return obj if _math.isfinite(obj) else None
+        if isinstance(obj, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj):
+                return obj.encode("utf-8", errors="replace").decode("utf-8")
+            return obj
+        if isinstance(obj, dict):
+            return {k: McpUiEventBus._sanitize_json_strict(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [McpUiEventBus._sanitize_json_strict(v) for v in obj]
+        return obj
+
+    @staticmethod
+    def _is_pid_alive(pid_str: str) -> bool:
+        try:
+            pid = int(pid_str)
+            if pid <= 0:
+                return False
+            if pid == os.getpid():
+                return True
+        except (TypeError, ValueError):
+            return False
+        if os.name == "nt":
+            try:
+                import ctypes as _ct
+                k32 = _ct.WinDLL("kernel32", use_last_error=True)
+                k32.OpenProcess.argtypes = [_ct.c_uint32, _ct.c_int, _ct.c_uint32]
+                k32.OpenProcess.restype = _ct.c_void_p
+                k32.GetExitCodeProcess.argtypes = [_ct.c_void_p, _ct.POINTER(_ct.c_uint32)]
+                k32.GetExitCodeProcess.restype = _ct.c_int
+                k32.CloseHandle.argtypes = [_ct.c_void_p]
+                k32.CloseHandle.restype = _ct.c_int
+                h = k32.OpenProcess(0x1000, 0, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not h:
+                    # ERROR_ACCESS_DENIED (5) means process exists under another elevation; treat as alive
+                    return _ct.get_last_error() == 5
+                try:
+                    code = _ct.c_uint32(0)
+                    if k32.GetExitCodeProcess(h, _ct.byref(code)):
+                        return code.value == 259  # STILL_ACTIVE
+                    return True
+                finally:
+                    k32.CloseHandle(h)
+            except Exception:
+                return True
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _replace_with_retry(src: Path, dst: Path) -> None:
+        last_err: OSError | None = None
+        try:
+            for attempt in range(5):
+                try:
+                    os.replace(src, dst)
+                    return
+                except PermissionError as exc:
+                    last_err = exc
+                    time.sleep(0.01 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
+        finally:
+            try:
+                if src.exists():
+                    src.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _append_jsonl(self, rec: dict[str, Any]) -> None:
         self._ensure_dir()
-        line = json.dumps(rec, ensure_ascii=False, default=str) + "\n"
+        safe_rec = self._sanitize_json_strict(rec)
+        line = json.dumps(safe_rec, ensure_ascii=False, allow_nan=False, default=str) + "\n"
         with self._state_file_lock():
             with self.events_file.open("a", encoding="utf-8") as fh:
                 fh.write(line)
@@ -422,7 +587,7 @@ class McpUiEventBus:
                     trimmed = "\n".join(lines[-_KEEP_TAIL_LINES:]) + "\n"
                     tmp = self.events_file.with_suffix(f".{os.getpid()}.{threading.get_ident()}.jsonl.tmp")
                     tmp.write_text(trimmed, encoding="utf-8")
-                    os.replace(tmp, self.events_file)
+                    self._replace_with_retry(tmp, self.events_file)
             except Exception:
                 pass
 
@@ -584,7 +749,7 @@ class McpUiEventBus:
                 pass
             fh.close()
 
-    def _write_state(self, state: dict[str, Any]) -> None:
+    def _write_state(self, state: dict[str, Any], *, increment_count: bool = False) -> None:
         self._ensure_dir()
         with self._state_file_lock():
             now = time.time()
@@ -601,10 +766,14 @@ class McpUiEventBus:
             # Merge per-PID active operations so one MCP process finishing never hides another MCP's active op (#53, #186)
             raw_by_pid = existing.get("active_by_pid")
             active_by_pid: dict[str, dict[str, Any]] = dict(raw_by_pid) if isinstance(raw_by_pid, dict) else {}
-            # Prune stale entries (> 10 min old)
+            # Prune stale entries (> 10 min old) OR dead OS PIDs from crashed MCP processes
             for pid_k in list(active_by_pid.keys()):
                 ent = active_by_pid.get(pid_k)
-                if not isinstance(ent, dict) or (now - float(ent.get("ts") or 0.0)) > 600.0:
+                if (
+                    not isinstance(ent, dict)
+                    or (now - float(ent.get("ts") or 0.0)) > 600.0
+                    or (pid_k != my_pid and not self._is_pid_alive(pid_k))
+                ):
                     active_by_pid.pop(pid_k, None)
             if state.get("ai_active"):
                 active_by_pid[my_pid] = {
@@ -624,8 +793,8 @@ class McpUiEventBus:
                     merged[keep_k] = existing[keep_k]
             prev_cnt = int(existing.get("tool_call_count") or 0)
             cur_cnt = int(merged.get("tool_call_count") or 0)
-            if prev_cnt > cur_cnt:
-                merged["tool_call_count"] = prev_cnt + (1 if not state.get("ai_active") else 0)
+            if prev_cnt >= cur_cnt:
+                merged["tool_call_count"] = prev_cnt + (1 if increment_count else 0)
             merged["active_by_pid"] = active_by_pid
             if active_by_pid:
                 merged["ai_active"] = True
@@ -635,9 +804,10 @@ class McpUiEventBus:
                     other = next(iter(active_by_pid.values()))
                     merged["current_tool"] = other.get("current_tool") or merged.get("current_tool") or ""
 
+            safe_merged = self._sanitize_json_strict(merged)
             tmp = self.state_file.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-            os.replace(tmp, self.state_file)
+            tmp.write_text(json.dumps(safe_merged, ensure_ascii=False, indent=2, allow_nan=False, default=str), encoding="utf-8")
+            self._replace_with_retry(tmp, self.state_file)
 
     def on_tool_start(self, tool_name: str, kwargs: dict[str, Any]) -> str:
         call_id = uuid.uuid4().hex[:12]
@@ -792,7 +962,8 @@ class McpUiEventBus:
                         current_tool=eff_current_tool,
                         narr=narr,
                         now=now,
-                    )
+                    ),
+                    increment_count=True,
                 )
         except Exception:
             pass
@@ -827,9 +998,33 @@ class McpUiEventBus:
                 if isinstance(data, dict):
                     merged = {**default_state, **data}
                     now = time.time()
-                    # Expire stale ai_active only after 600s without update (matching active_by_pid TTL, #332)
-                    # and keep inflight_count consistent with ai_active!
-                    if merged.get("ai_active") and (now - float(merged.get("last_event_ts") or 0.0)) > 600.0:
+                    # Expire stale ai_active after 600s OR when all tracked active_by_pid processes are dead (#332)
+                    raw_abp = merged.get("active_by_pid")
+                    if isinstance(raw_abp, dict) and raw_abp:
+                        live_abp = {
+                            pk: ev for pk, ev in raw_abp.items()
+                            if isinstance(ev, dict)
+                            and (now - float(ev.get("ts") or 0.0)) <= 600.0
+                            and self._is_pid_alive(str(pk))
+                        }
+                        merged["active_by_pid"] = live_abp
+                        if not live_abp:
+                            merged["ai_active"] = False
+                            merged["ai_live_bus_active"] = False
+                            merged["inflight_count"] = 0
+                            merged["current_tool"] = ""
+                        elif len(live_abp) < len(raw_abp):
+                            # Recompute aggregate flags when a subset of tracked PIDs died
+                            merged["ai_active"] = True
+                            merged["ai_live_bus_active"] = any(
+                                bool(ev.get("is_live_bus")) for ev in live_abp.values()
+                            )
+                            merged["inflight_count"] = sum(
+                                max(1, int(ev.get("inflight_count") or 1)) for ev in live_abp.values()
+                            )
+                            newest_ev = max(live_abp.values(), key=lambda ev: float(ev.get("ts") or 0.0))
+                            merged["current_tool"] = str(newest_ev.get("tool") or merged.get("current_tool") or "")
+                    elif merged.get("ai_active") and (now - float(merged.get("last_event_ts") or 0.0)) > 600.0:
                         merged["ai_active"] = False
                         merged["ai_live_bus_active"] = False
                         merged["inflight_count"] = 0

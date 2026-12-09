@@ -86,12 +86,15 @@ class VehicleConfig:
         allowed_ifaces = {
             "ENET",
             "ETHERNET",
+            "DOIP",
             "ICOM",
             "ICOM_ENET",
             "ICOM_DIRECT",
+            "ICOM_P",
             "ICOM_DOIP",
             "ICOM_VCPI",
             "ICOM_DCAN",
+            "ICOM_D",
             "DCAN",
             "K+DCAN",
             "KDCAN",
@@ -348,6 +351,31 @@ def load_config(path: Path | str | None = None, *, ensure_dirs: bool = True) -> 
 
     p = _require_table("paths", required=True)
     w = _require_table("workers", required=True)
+    req_paths = {
+        "esys_home",
+        "psdz_home",
+        "ista_home",
+        "ediabas_bin",
+        "ediabas_ecu",
+        "ista_sqlitedbs",
+        "ista_testmodules",
+        "java_home",
+        "data_dir",
+    }
+    missing_p = sorted(req_paths - set(p.keys()))
+    if missing_p:
+        raise ValueError(f"Missing required key(s) in [paths] of '{cfg_path}': {missing_p}")
+    unknown_p = sorted(set(p.keys()) - req_paths)
+    if unknown_p:
+        raise ValueError(f"Unknown key(s) in [paths] of '{cfg_path}': {unknown_p}")
+    req_workers = {"ista_dotnet_exe", "esys_java_classes"}
+    allowed_workers = req_workers | {"java_heap_mb"}
+    missing_w = sorted(req_workers - set(w.keys()))
+    if missing_w:
+        raise ValueError(f"Missing required key(s) in [workers] of '{cfg_path}': {missing_w}")
+    unknown_w = sorted(set(w.keys()) - allowed_workers)
+    if unknown_w:
+        raise ValueError(f"Unknown key(s) in [workers] of '{cfg_path}': {unknown_w}")
     v = _require_table("vehicle")
     s = _require_table("safety")
     if isinstance(s.get("bus_state_file"), str) and s["bus_state_file"].strip():
@@ -363,6 +391,13 @@ def load_config(path: Path | str | None = None, *, ensure_dirs: bool = True) -> 
             ) from exc
     else:
         heap_val = w.get("java_heap_mb", 2048)
+    ista_exe_resolved = _resolve_cfg_path(w["ista_dotnet_exe"])
+    # Backward-compat upgrade fallback: if an older bridge.toml points to net481/BmwIstaBridge.exe
+    # which no longer exists after rebuilding on net48, transparently resolve to sibling net48/.
+    if not ista_exe_resolved.is_file() and ista_exe_resolved.parent.name.lower() == "net481":
+        net48_sibling = ista_exe_resolved.parent.parent / "net48" / ista_exe_resolved.name
+        if net48_sibling.is_file():
+            ista_exe_resolved = net48_sibling
     cfg = BridgeConfig(
         paths=PathsConfig(
             esys_home=_resolve_cfg_path(p["esys_home"]),
@@ -376,7 +411,7 @@ def load_config(path: Path | str | None = None, *, ensure_dirs: bool = True) -> 
             data_dir=_resolve_cfg_path(p["data_dir"]),
         ),
         workers=WorkersConfig(
-            ista_dotnet_exe=_resolve_cfg_path(w["ista_dotnet_exe"]),
+            ista_dotnet_exe=ista_exe_resolved,
             esys_java_classes=_resolve_cfg_path(w["esys_java_classes"]),
             java_heap_mb=heap_val,
         ),

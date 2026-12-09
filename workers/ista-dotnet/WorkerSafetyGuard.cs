@@ -51,10 +51,11 @@ namespace BmwIstaBridge
             "STATUS_REGENERATION_CSF", "STATUS_DIFFERENZDRUCK_CSF", "STATUS_ABGASTEMPERATUR_CSF",
             "STATUS_BETRIEBSSTUNDENZAEHLER", "STATUS_INJEKTORTAUSCH", "STATUS_GLUEHSTEUERGERAET",
             "STATUS_EDR_READ_PUBLIC_DATA_1", "STATUS_EDR_READ_PUBLIC_DATA_2",
-            // Verified E-series (BN2000) PRG read-only measurement jobs (komb60/87, dsc_87/e65, gs19*, msv/msd/dde)
+            // Verified E-series (BN2000) & universal KOMBI/CAS PRG read-only measurement jobs
             "STATUS_KLEMMENSPANNUNG", "STATUS_BATTERIESPANNUNG",
             "STATUS_RADGESCHWINDIGKEIT", "STATUS_WH_POSITION", "STATUS_GETRIEBEPOSITION",
-            "STATUS_DREHZAHL", "STATUS_KUEHLMITTELTEMPERATUR", "STATUS_OELTEMPERATUR"
+            "STATUS_DREHZAHL", "STATUS_KUEHLMITTELTEMPERATUR", "STATUS_OELTEMPERATUR",
+            "STATUS_GWSZ_ANZEIGE", "STATUS_ABSOLUTER_GWSZ", "STATUS_KILOMETERSTAND"
         };
 
         private static readonly Regex JobNameRegex = new Regex(@"^[A-Z0-9_]+$", RegexOptions.Compiled);
@@ -107,7 +108,7 @@ namespace BmwIstaBridge
         private static readonly HashSet<string> FunctionalBroadcastSgbds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "f01", "f01bn2k", "g_fxx", "d_exx", "e60", "e65", "e70", "e81", "e87", "e89x", "e90", "r56",
-            "rr1", "rr1_2020", "x_k001", "x_ks01", "x_x001",
+            "rr1", "rr1_2020", "x_k001", "x_ks01", "x_x001", "mrk24", "mrkh2", "messemod",
             "g_obd", "obd", "obdoneds", "obdonuds",
             "security", "01swt", "00swtkwp"
         };
@@ -330,6 +331,12 @@ namespace BmwIstaBridge
                     $"WorkerSafetyGuard blocked mutating EDIABAS job '{sgbd}.{job}' with empty interface while an active session uses '{activeIface}'.");
             }
 
+            if (args != null && args.IndexOf('\0') >= 0)
+            {
+                return Blocked(
+                    "ERR_INVALID_INPUT",
+                    $"WorkerSafetyGuard rejected EDIABAS job '{sgbd}.{job}' with embedded NUL (\\0) byte in args.");
+            }
             string argsSha = ComputeSha256Hex(args ?? "");
             string transportSha = ComputeSha256Hex($"{(iface ?? "").Trim().ToUpperInvariant()}|{(remoteHost ?? "").Trim().ToLowerInvariant()}");
             string scope = $"ediabas_job|{(sgbd ?? "").Trim().ToLowerInvariant()}|{(job ?? "").Trim().ToUpperInvariant()}|{argsSha}|{transportSha}|{(allowDmeWrite ? "1" : "0")}";
@@ -360,7 +367,9 @@ namespace BmwIstaBridge
         private static string NormalizeGuardIface(string raw)
         {
             string s = (raw ?? "").Trim().ToUpperInvariant();
-            if (s == "ETHERNET") return "ENET";
+            if (s == "ETHERNET" || s == "DOIP" || s == "ENET_LOCAL" || s == "ENET_DIRECT") return "ENET";
+            if (s == "ICOM_ENET" || s == "ICOM_DIRECT" || s == "ICOM_P") return "ICOM";
+            if (s == "ICOM_D") return "ICOM_DCAN";
             if (s == "KDCAN" || s == "K+DCAN" || s == "KCAN" || s == "STD:OBD" || s == "OBD" || s == "SERIAL") return "DCAN";
             return s;
         }
@@ -481,7 +490,8 @@ namespace BmwIstaBridge
                          !s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                          !s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
                          !s.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase) &&
-                         !s.StartsWith("STD:", StringComparison.OrdinalIgnoreCase))
+                         !s.StartsWith("STD:", StringComparison.OrdinalIgnoreCase) &&
+                         !(System.Net.IPAddress.TryParse(s, out var ipV6) && ipV6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6))
                 {
                     return true;
                 }

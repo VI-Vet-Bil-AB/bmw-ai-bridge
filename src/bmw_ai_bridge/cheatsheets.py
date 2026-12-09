@@ -27,6 +27,15 @@ from .presets import normalize_chassis_code
 
 _MAX_CHEATSHEET_BYTES = 15 * 1024 * 1024  # 15 MB safety ceiling per XML file
 _HEX_BYTE_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{2})$")
+_CODING23_GROUP_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
+
+
+def _is_word_memory_layout(raw: Any) -> bool:
+    return "WORD" in str(raw or "").strip().upper()
+
+
+def _is_coding23_group_id(raw: str) -> bool:
+    return bool(raw and _CODING23_GROUP_ID_RE.fullmatch(raw.strip()))
 
 
 def normalize_did_hex(raw: str) -> str:
@@ -107,6 +116,7 @@ class CheatsheetPatch:
     value_hex: str = ""
     option_name: str = ""
     raw_value: str = ""
+    memory_layout: str = ""
 
     def to_worker_dict(self) -> dict[str, Any]:
         """Produces a patch payload compatible with EsysPsdzWorker `patch_ncd` (trimmed & untrimmed CAFD)."""
@@ -126,6 +136,8 @@ class CheatsheetPatch:
             # Allow bit-coordinate matching when installed PSdZData CAFD is trimmed (dotted '.' names)
             if self.function_name:
                 d["allow_trimmed_coord_fallback"] = True
+        if self.memory_layout:
+            d["memory_layout"] = self.memory_layout
         if self.value_hex:
             d["value_hex"] = self.value_hex
         elif self.option_name:
@@ -187,8 +199,21 @@ class CheatsheetEntry:
 
 def _extract_cafd_version(raw: str | None) -> str:
     """Extracts normalized 3x3-digit CAFD version triplet (e.g. '9_9_9' -> '009_009_009', '062_010_112') (#317, #629)."""
-    m = re.search(r"(?<![0-9])(\d{1,3})[_.-](\d{1,3})[_.-](\d{1,3})(?![0-9])", str(raw or ""))
-    return f"{int(m.group(1)):03d}_{int(m.group(2)):03d}_{int(m.group(3)):03d}" if m else ""
+    from .cafd_norm import extract_cafd_version_str
+
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    anchored = extract_cafd_version_str(s)
+    if anchored:
+        return anchored
+    # Only accept a standalone version triplet (never an I-Step/date prefix embedded in a larger path)
+    m = re.fullmatch(r"(\d{1,3})[_.-](\d{1,3})[_.-](\d{1,3})", s)
+    if m:
+        ma, su, pa = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 0 <= ma <= 255 and 0 <= su <= 255 and 0 <= pa <= 255:
+            return f"{ma:03d}_{su:03d}_{pa:03d}"
+    return ""
 
 
 def _build_patch_signature(patches: list[CheatsheetPatch]) -> str:
@@ -263,7 +288,10 @@ def _iter_cheatsheet_code_nodes(
                 if ctag == "group":
                     g_attrs = {k.lower(): v for k, v in child.attrib.items()}
                     raw_gid = (g_attrs.get("id", "") or g_attrs.get("did", "")).strip()
+                    g_kind = (g_attrs.get("kind", "") or "").strip().lower()
                     did_hex = normalize_did_hex(raw_gid)
+                    if not did_hex and g_kind == "coding23" and _is_coding23_group_id(raw_gid):
+                        did_hex = raw_gid
                     group_did_invalid = bool(raw_gid) and not did_hex
                     for fn_el in child.iter():
                         if _local_tag(fn_el.tag) != "function":
@@ -442,8 +470,14 @@ def _parse_function_el(fn_el: ET.Element, *, default_did_hex: str, reject_missin
     if start is None and not fn_name:
         return None
 
-    byte_len = (end - start + 1) if (start is not None and end is not None and end >= start) else None
-    # Reject bitmasks wider than the declared byte span (#632)
+    unit_span = (end - start + 1) if (start is not None and end is not None and end >= start) else None
+    mem_layout_attr = (f_attrs.get("memory_layout") or f_attrs.get("memorylayout") or "").strip().upper()
+    # Support ML_WORD / WORDLSB / WORDMSB (16-bit word-addressed) CAFDs where each unit is 2 bytes
+    is_word_fn = _is_word_memory_layout(mem_layout_attr) or (
+        unit_span is not None and mask_bin and len(mask_bin) == 16 and unit_span == 1
+    )
+    byte_len = (unit_span * 2) if (unit_span is not None and is_word_fn) else unit_span
+    # Reject bitmasks wider than the declared byte/word span (#632)
     if byte_len is not None and mask_int is not None and mask_int >= (1 << (byte_len * 8)):
         return None
     val_kind = (f_attrs.get("value_kind") or "").strip().lower()
@@ -473,6 +507,7 @@ def _parse_function_el(fn_el: ET.Element, *, default_did_hex: str, reject_missin
         value_hex=val_hex,
         option_name=opt_name,
         raw_value=raw_val,
+        memory_layout=(mem_layout_attr or ("ML_WORD" if is_word_fn else "")),
     )
 
 
@@ -667,24 +702,31 @@ class CheatsheetCatalog:
             raise ValueError("patches must be a non-empty list of parameter patch objects.")
 
         # Validate & normalize every patch before touching disk
-        norm_patches: list[tuple[str, dict[str, str], str]] = []  # (group_id_4hex, fn_attrs, text_value)
+        norm_patches: list[tuple[str, bool, dict[str, str], str]] = []  # (group_id, is_c23_non_hex, fn_attrs, text_value)
         for idx, raw_p in enumerate(patches):
             if not isinstance(raw_p, dict):
                 raise ValueError(f"Patch #{idx} must be a JSON object.")
             did_raw = str(raw_p.get("did_hex") or raw_p.get("group") or raw_p.get("did") or "").strip()
             did_norm = normalize_did_hex(did_raw)
-            if not did_norm:
+            is_c23_non_hex = False
+            if did_norm:
+                group_id = did_norm.removeprefix("0x").upper()
+            elif _is_coding23_group_id(did_raw):
+                group_id = did_raw
+                is_c23_non_hex = True
+            else:
                 raise ValueError(f"Patch #{idx} requires a valid hex did_hex/group (e.g. '3020' or '0x3020').")
-            group_id = did_norm.removeprefix("0x").upper()
 
             start_val = raw_p.get("start")
             end_val = raw_p.get("end")
             start_int: int | None = None
             end_int: int | None = None
             if start_val is not None and str(start_val).strip() != "":
+                if is_c23_non_hex:
+                    raise ValueError(f"Patch #{idx}: non-hex group id '{did_raw}' is only valid for Coding 2/3 symbolic patches (without byte start/end offsets).")
                 start_int = parse_strict_int(start_val, field_name="start", context=f"Patch #{idx}", min_value=0)
                 if end_val is not None and str(end_val).strip() != "":
-                    end_int = parse_strict_int(end_val, field_name="end", context=f"Patch #{idx}")
+                    end_int = parse_strict_int(end_val, field_name="end", context=f"Patch #{idx}", min_value=0)
                 else:
                     end_int = start_int
                 if end_int < start_int:
@@ -710,22 +752,27 @@ class CheatsheetCatalog:
                 mask_raw = f"0x{mask_raw}"
             mask_bin = ""
             mask_int: int | None = None
+            is_word_patch = _is_word_memory_layout(raw_p.get("memory_layout"))
             if mask_val_obj is not None:
                 if isinstance(mask_val_obj, bool):
                     raise ValueError(f"Patch #{idx}: mask cannot be a bool.")
                 mask_bin, mask_int = parse_bitmask(mask_raw)
                 if mask_int is None or mask_int <= 0 or not mask_bin:
                     raise ValueError(f"Patch #{idx}: invalid or zero bitmask '{mask_raw}' (expected non-zero mask e.g. '00000001b', '11111111b', or '0x01').")
-                if start_int is not None and end_int is not None and mask_int >= (1 << ((end_int - start_int + 1) * 8)):
+                if not is_word_patch and start_int is not None and end_int is not None and end_int == start_int and len(mask_bin) == 16:
+                    is_word_patch = True
+                unit_bytes_s = 2 if is_word_patch else 1
+                if start_int is not None and end_int is not None and mask_int >= (1 << ((end_int - start_int + 1) * unit_bytes_s * 8)):
                     raise ValueError(
-                        f"Patch #{idx}: bitmask '{mask_raw}' exceeds byte span {start_int}..{end_int} ({end_int - start_int + 1} byte(s))."
+                        f"Patch #{idx}: bitmask '{mask_raw}' exceeds span {start_int}..{end_int} ({(end_int - start_int + 1) * unit_bytes_s} byte(s))."
                     )
 
             val_hex_raw = str(raw_p.get("value_hex") or "").strip()
             opt_name_raw = str(raw_p.get("option_name") or "").strip()
             raw_val_fallback = str(raw_p.get("value") or "").strip()
+            unit_bytes_s = 2 if is_word_patch else 1
             if not val_hex_raw and not opt_name_raw and raw_val_fallback:
-                span_b = (end_int - start_int + 1) if (start_int is not None and end_int is not None) else None
+                span_b = ((end_int - start_int + 1) * unit_bytes_s) if (start_int is not None and end_int is not None) else None
                 pv_hex, pv_opt = parse_function_value(raw_val_fallback, byte_len=span_b)
                 if pv_hex:
                     val_hex_raw = pv_hex
@@ -739,20 +786,31 @@ class CheatsheetCatalog:
                 if not cleaned_hex:
                     raise ValueError(f"Patch #{idx}: invalid value_hex '{val_hex_raw}' (expected even-length hex bytes like '01', '00, 01', or '0x00, 0x01').")
                 if start_int is not None and end_int is not None:
-                    exp_bytes = end_int - start_int + 1
+                    exp_bytes = (end_int - start_int + 1) * unit_bytes_s
                     act_bytes = len(cleaned_hex) // 2
                     if act_bytes > exp_bytes:
                         raise ValueError(f"Patch #{idx}: value_hex '{val_hex_raw}' ({act_bytes} byte(s)) exceeds coordinate span {start_int}..{end_int} ({exp_bytes} byte(s)).")
                     if mask_int is not None and mask_int > 0:
                         full_span = (1 << (exp_bytes * 8)) - 1
-                        is_multi_full = exp_bytes > 1 and (mask_int == full_span or (mask_int == 0xFF and len(mask_bin) <= 8))
+                        unit_max_mask = (1 << (unit_bytes_s * 8)) - 1
+                        is_per_unit_mask = (end_int - start_int + 1) > 1 and mask_int <= unit_max_mask and len(mask_bin) <= (unit_bytes_s * 8)
+                        is_multi_full = (end_int - start_int + 1) > 1 and mask_int == full_span
                         if is_multi_full:
                             if act_bytes != exp_bytes:
-                                raise ValueError(f"Patch #{idx}: value_hex '{val_hex_raw}' ({act_bytes} byte(s)) must match full multi-byte span {exp_bytes} byte(s).")
+                                raise ValueError(f"Patch #{idx}: value_hex '{val_hex_raw}' ({act_bytes} byte(s)) must match full multi-unit span {exp_bytes} byte(s).")
+                        elif is_per_unit_mask:
+                            if act_bytes != exp_bytes:
+                                raise ValueError(f"Patch #{idx}: value_hex '{val_hex_raw}' ({act_bytes} byte(s)) must match full multi-unit span {exp_bytes} byte(s) for per-unit mask {mask_bin}b.")
+                            shift = (mask_int & -mask_int).bit_length() - 1
+                            step_chars = unit_bytes_s * 2
+                            for u_i in range(0, len(cleaned_hex), step_chars):
+                                uv = int(cleaned_hex[u_i : u_i + step_chars], 16)
+                                if ((uv << shift) & ~mask_int) != 0 and (uv & ~mask_int) != 0:
+                                    raise ValueError(f"Patch #{idx}: unit #{u_i // step_chars} (0x{uv:X}) in value_hex '{val_hex_raw}' sets bit(s) outside mask {mask_bin}b.")
                         else:
                             shift = (mask_int & -mask_int).bit_length() - 1
                             iv = int(cleaned_hex, 16)
-                            if ((iv << shift) & ~mask_int) != 0:
+                            if ((iv << shift) & ~mask_int) != 0 and (iv & ~mask_int) != 0:
                                 raise ValueError(f"Patch #{idx}: value_hex 0x{cleaned_hex.upper()} sets bit(s) outside mask {mask_bin}b.")
                 # Format multi-byte hex as comma-separated byte pairs ("00, 01") per E-Sys XML convention
                 byte_pairs = [cleaned_hex[i : i + 2].upper() for i in range(0, len(cleaned_hex), 2)]
@@ -773,9 +831,11 @@ class CheatsheetCatalog:
                 fn_attrs["comment"] = fn_name
             if mask_bin:
                 fn_attrs["mask"] = f"{mask_bin}b"
+            if is_word_patch:
+                fn_attrs["memory_layout"] = "ML_WORD"
             if is_explicit_opt:
                 fn_attrs["value_kind"] = "option"
-            norm_patches.append((group_id, fn_attrs, text_val))
+            norm_patches.append((group_id, is_c23_non_hex, fn_attrs, text_val))
 
         target_path = self._resolve_safe_xml_path(filename)
         series_list = _split_series(",".join(series) if isinstance(series, list) else str(series or ""))
@@ -864,16 +924,19 @@ class CheatsheetCatalog:
                 code_attrs["series"] = ",".join(series_list)
             code_el = ET.SubElement(cafd_el, "code", code_attrs)
             groups_by_id: dict[str, ET.Element] = {}
-            grouped_patches_by_id: dict[str, list[tuple[str, dict[str, str], str]]] = {}
-            for group_id, fn_attrs, text_val in norm_patches:
+            grouped_patches_by_id: dict[str, list[tuple[str, bool, dict[str, str], str]]] = {}
+            for group_id, is_c23_non_hex, fn_attrs, text_val in norm_patches:
                 grp_el = groups_by_id.get(group_id)
                 if grp_el is None:
-                    grp_el = ET.SubElement(code_el, "group", {"id": group_id})
+                    grp_attrs = {"id": group_id}
+                    if is_c23_non_hex:
+                        grp_attrs["kind"] = "coding23"
+                    grp_el = ET.SubElement(code_el, "group", grp_attrs)
                     groups_by_id[group_id] = grp_el
                     grouped_patches_by_id[group_id] = []
                 fn_el = ET.SubElement(grp_el, "function", fn_attrs)
                 fn_el.text = text_val
-                grouped_patches_by_id[group_id].append((group_id, fn_attrs, text_val))
+                grouped_patches_by_id[group_id].append((group_id, is_c23_non_hex, fn_attrs, text_val))
 
             # Atomic write with pre-replace size + XML parse validation (#150) and rollback on round-trip failure (#638)
             atomic_write_xml(
@@ -887,8 +950,8 @@ class CheatsheetCatalog:
             # Build exact expected patch signature in the grouped DID XML write order (#151)
             expected_sig_parts: list[str] = []
             for grp_patches in grouped_patches_by_id.values():
-                for grp_id_s, f_attrs_s, txt_v_s in grp_patches:
-                    d_h = normalize_did_hex(grp_id_s)
+                for grp_id_s, is_c23_s, f_attrs_s, txt_v_s in grp_patches:
+                    d_h = grp_id_s if is_c23_s else normalize_did_hex(grp_id_s)
                     st_s = f_attrs_s.get("start")
                     en_s = f_attrs_s.get("end")
                     mk_s = parse_bitmask(f_attrs_s.get("mask", ""))[0]
@@ -1027,8 +1090,11 @@ def patches_from_diff_ncd(
     """
     if not isinstance(diff_res, dict) or not diff_res.get("ok"):
         raise ValueError(f"diff_ncd failed: {diff_res.get('error') if isinstance(diff_res, dict) else diff_res}")
-    if diff_res.get("coding_mode") == "advanced":
-        raise ValueError("Auto-generating byte-level E-Sys XML cheat sheets from Coding 2/3 advanced-coding raw byte diffs is not supported.")
+    if diff_res.get("coding_mode") in ("advanced", "advanced_fdl"):
+        raise ValueError(
+            "Auto-generating byte-level E-Sys XML cheat sheets from Coding 2/3 or ML_WORD advanced_fdl diffs "
+            "(which lack byte-offset function coordinates) is not supported."
+        )
 
     apply_patches: list[dict[str, Any]] = []
     undo_patches: list[dict[str, Any]] = []
@@ -1116,11 +1182,18 @@ def validate_and_enrich_patches_with_caf(
             errors.append(f"Patch #{idx} is not an object.")
             continue
         p = dict(raw_p)
-        did_norm = normalize_did_hex(str(p.get("did_hex") or p.get("group") or p.get("did") or ""))
+        raw_did_str = str(p.get("did_hex") or p.get("group") or p.get("did") or "").strip()
+        did_norm = normalize_did_hex(raw_did_str)
+        dg = caf_inspect_by_did.get(did_norm.upper()) if did_norm else None
+        if dg is None and raw_did_str:
+            # Support non-hex Coding 2/3 <group id> keys (e.g. 'DATA', 'G_3000', 'FUNC_01')
+            cand_dg = caf_inspect_by_did.get(raw_did_str.upper())
+            if cand_dg is not None and str(cand_dg.get("datagroup_class") or "").strip().upper() == "CODING23_GROUP":
+                dg = cand_dg
+                did_norm = raw_did_str
         if not did_norm:
             errors.append(f"Patch #{idx}: missing valid did_hex.")
             continue
-        dg = caf_inspect_by_did.get(did_norm.upper())
         if dg is None:
             errors.append(f"Patch #{idx}: datagroup {did_norm} does not exist in target CAFD.")
             continue
@@ -1138,11 +1211,17 @@ def validate_and_enrich_patches_with_caf(
         req_end: int | None = None
         try:
             if p.get("start") is not None and str(p.get("start")).strip() != "":
-                req_start = parse_strict_int(p["start"], field_name="start")
+                req_start = parse_strict_int(p["start"], field_name="start", min_value=0)
             if p.get("end") is not None and str(p.get("end")).strip() != "":
-                req_end = parse_strict_int(p["end"], field_name="end")
+                req_end = parse_strict_int(p["end"], field_name="end", min_value=0)
         except (TypeError, ValueError) as exc:
             errors.append(f"Patch #{idx}: invalid start/end coordinate ({exc}).")
+            continue
+        if req_end is not None and req_start is None:
+            errors.append(f"Patch #{idx}: end coordinate ({req_end}) requires start coordinate.")
+            continue
+        if req_start is not None and req_end is not None and req_end < req_start:
+            errors.append(f"Patch #{idx}: end ({req_end}) cannot be less than start ({req_start}).")
             continue
         raw_mask_obj: Any = None
         raw_mask_key = ""
@@ -1189,8 +1268,18 @@ def validate_and_enrich_patches_with_caf(
         for fn in fns:
             f_name = str(fn.get("name") or "").strip()
             f_trimmed = (not f_name) or (f_name == ".")
-            f_start = int(fn.get("start", -1))
-            f_end = int(fn.get("end", -1))
+            raw_f_st = fn.get("start")
+            raw_f_en = fn.get("end")
+            f_start: int | None = None
+            f_end: int | None = None
+            try:
+                if raw_f_st is not None and str(raw_f_st).strip() != "":
+                    f_start = int(raw_f_st)
+                if raw_f_en is not None and str(raw_f_en).strip() != "":
+                    f_end = int(raw_f_en)
+            except (TypeError, ValueError):
+                f_start = None
+                f_end = None
             _, f_mask = _fn_mask_int(fn)
 
             ok_m = False
@@ -1198,13 +1287,13 @@ def validate_and_enrich_patches_with_caf(
                 # Reject conflicting explicit function_name when schema has a real non-trimmed name (#153)
                 if f_name.lower() == req_fn.lower():
                     ok_m = True
-            elif req_start is not None and f_start == req_start:
+            elif req_start is not None and f_start is not None and f_start == req_start:
                 ok_m = True
             if not ok_m:
                 continue
-            if req_start is not None and f_start != req_start:
+            if req_start is not None and (f_start is None or f_start != req_start):
                 continue
-            if req_end is not None and f_end != req_end:
+            if req_end is not None and (f_end is None or f_end != req_end):
                 continue
             if req_mask_int is not None and f_mask != req_mask_int:
                 continue
@@ -1223,16 +1312,25 @@ def validate_and_enrich_patches_with_caf(
             continue
 
         mfn = matches[0]
-        f_start = int(mfn["start"])
-        f_end = int(mfn["end"])
+        has_storage_coords = mfn.get("start") is not None and mfn.get("end") is not None
+        m_start: int | None = int(mfn["start"]) if has_storage_coords else None
+        m_end: int | None = int(mfn["end"]) if has_storage_coords else None
         f_mask_bin, f_mask_int = _fn_mask_int(mfn)
+        is_word_layout = (
+            _is_word_memory_layout(dg.get("memory_layout"))
+            or _is_word_memory_layout(mfn.get("memory_layout"))
+            or _is_word_memory_layout(p.get("memory_layout"))
+            or (m_start is not None and m_end is not None and m_end == m_start and len(f_mask_bin) == 16)
+        )
+        unit_bytes = 2 if is_word_layout else 1
 
         # Validate value_hex / option_name presence and compatibility with CAFD function schema (#641)
         val_hex_raw = str(p.get("value_hex") or "").strip()
         opt_name_raw = str(p.get("option_name") or "").strip()
         val_fallback_raw = str(p.get("value") or "").strip()
         if not val_hex_raw and not opt_name_raw and val_fallback_raw:
-            pv_hex, pv_opt = parse_function_value(val_fallback_raw, byte_len=(f_end - f_start + 1))
+            span_hint = ((m_end - m_start + 1) * unit_bytes) if (m_start is not None and m_end is not None) else None
+            pv_hex, pv_opt = parse_function_value(val_fallback_raw, byte_len=span_hint)
             if pv_hex:
                 val_hex_raw = pv_hex
             elif pv_opt:
@@ -1255,8 +1353,9 @@ def validate_and_enrich_patches_with_caf(
                     elif isinstance(opt_item, str) and opt_item.strip() and opt_item.strip() != ".":
                         known_opt_names.add(opt_item.strip().lower())
                 if known_opt_names and opt_name_raw.lower() not in known_opt_names:
+                    loc_lbl = f"{m_start}..{m_end}" if (m_start is not None and m_end is not None) else (req_fn or str(mfn.get("name") or ""))
                     errors.append(
-                        f"Patch #{idx}: option_name '{opt_name_raw}' is not present in CAFD options for {did_norm}@{f_start}..{f_end} (available: {sorted(known_opt_names)[:10]})."
+                        f"Patch #{idx}: option_name '{opt_name_raw}' is not present in CAFD options for {did_norm}@{loc_lbl} (available: {sorted(known_opt_names)[:10]})."
                     )
                     continue
         if val_hex_raw:
@@ -1264,38 +1363,83 @@ def validate_and_enrich_patches_with_caf(
             if not cleaned:
                 errors.append(f"Patch #{idx}: invalid value_hex '{val_hex_raw}'.")
                 continue
-            expected_bytes = f_end - f_start + 1
-            actual_bytes = len(cleaned) // 2
-            if actual_bytes > expected_bytes:
-                errors.append(
-                    f"Patch #{idx}: value_hex '{val_hex_raw}' is {actual_bytes} byte(s) but function {did_norm}@{f_start}..{f_end} holds only {expected_bytes} byte(s)."
+            if m_start is not None and m_end is not None:
+                unit_count = m_end - m_start + 1
+                expected_bytes = unit_count * unit_bytes
+                actual_bytes = len(cleaned) // 2
+                if actual_bytes > expected_bytes:
+                    errors.append(
+                        f"Patch #{idx}: value_hex '{val_hex_raw}' is {actual_bytes} byte(s) but function {did_norm}@{m_start}..{m_end} holds only {expected_bytes} byte(s)."
+                    )
+                    continue
+                mask_full = int(f_mask_bin, 2) if (f_mask_bin and re.fullmatch(r"[01]+", f_mask_bin)) else f_mask_int
+                is_coding23 = (
+                    str(mfn.get("coding_schema") or "").strip().lower() == "coding23"
+                    or str(dg.get("datagroup_class") or "").strip().upper() == "CODING23_GROUP"
                 )
-                continue
-            mask_full = int(f_mask_bin, 2) if (f_mask_bin and re.fullmatch(r"[01]+", f_mask_bin)) else f_mask_int
-            if mask_full > 0:
-                full_span_mask = (1 << (expected_bytes * 8)) - 1
-                is_canonical_multibyte_full = expected_bytes > 1 and (
-                    mask_full == full_span_mask or (mask_full == 0xFF and len(f_mask_bin) <= 8)
-                )
-                if is_canonical_multibyte_full:
-                    if actual_bytes != expected_bytes:
-                        errors.append(
-                            f"Patch #{idx}: value_hex '{val_hex_raw}' is {actual_bytes} byte(s) but full-width multi-byte function {did_norm}@{f_start}..{f_end} requires {expected_bytes} byte(s)."
-                        )
-                        continue
-                else:
-                    shift = (mask_full & -mask_full).bit_length() - 1
-                    iv = int(cleaned, 16)
-                    if ((iv << shift) & ~mask_full) != 0:
-                        errors.append(
-                            f"Patch #{idx}: value_hex 0x{cleaned.upper()} ({iv}) sets bit(s) outside mask {f_mask_bin}b (0x{mask_full:X})."
-                        )
-                        continue
+                ncd_data_type = str(mfn.get("ncd_data_type") or "").strip().lower()
+                if mask_full > 0:
+                    full_span_mask = (1 << (expected_bytes * 8)) - 1
+                    unit_max_mask = (1 << (unit_bytes * 8)) - 1
+                    is_per_unit_mask = unit_count > 1 and mask_full <= unit_max_mask and len(f_mask_bin) <= (unit_bytes * 8)
+                    is_canonical_multibyte_full = unit_count > 1 and mask_full == full_span_mask
+                    if is_canonical_multibyte_full:
+                        if actual_bytes != expected_bytes:
+                            errors.append(
+                                f"Patch #{idx}: value_hex '{val_hex_raw}' is {actual_bytes} byte(s) but full-width multi-unit function {did_norm}@{m_start}..{m_end} requires {expected_bytes} byte(s)."
+                            )
+                            continue
+                    elif is_per_unit_mask:
+                        if actual_bytes != expected_bytes:
+                            errors.append(
+                                f"Patch #{idx}: value_hex '{val_hex_raw}' is {actual_bytes} byte(s) but multi-unit per-unit-masked function {did_norm}@{m_start}..{m_end} requires {expected_bytes} byte(s)."
+                            )
+                            continue
+                        shift = (mask_full & -mask_full).bit_length() - 1
+                        bad_byte_err = ""
+                        step_chars = unit_bytes * 2
+                        for u_i in range(0, len(cleaned), step_chars):
+                            uv = int(cleaned[u_i : u_i + step_chars], 16)
+                            if is_coding23:
+                                if (uv & ~mask_full) != 0:
+                                    bad_byte_err = f"Patch #{idx}: unit #{u_i // step_chars} (0x{uv:X}) sets bit(s) outside Coding 2/3 mask {f_mask_bin}b (0x{mask_full:X})."
+                                    break
+                            elif ((uv << shift) & ~mask_full) != 0:
+                                bad_byte_err = f"Patch #{idx}: unit #{u_i // step_chars} (0x{uv:X}) sets bit(s) outside mask {f_mask_bin}b (0x{mask_full:X})."
+                                break
+                        if bad_byte_err:
+                            errors.append(bad_byte_err)
+                            continue
+                    elif is_coding23:
+                        if actual_bytes != expected_bytes:
+                            errors.append(
+                                f"Patch #{idx}: Coding 2/3 value_hex '{val_hex_raw}' ({actual_bytes} byte(s)) requires exact {expected_bytes} byte(s) for {did_norm}@{m_start}..{m_end}."
+                            )
+                            continue
+                        iv = int(cleaned, 16)
+                        # Coding 2/3 masks are unshifted except single-byte boolean where 0x01 expands to 0xFF
+                        is_c23_bool_one = expected_bytes == 1 and ncd_data_type == "boolean" and iv in (0, 1)
+                        if not is_c23_bool_one and (iv & ~mask_full) != 0:
+                            errors.append(
+                                f"Patch #{idx}: value_hex 0x{cleaned.upper()} ({iv}) sets bit(s) outside Coding 2/3 mask {f_mask_bin}b (0x{mask_full:X})."
+                            )
+                            continue
+                    else:
+                        shift = (mask_full & -mask_full).bit_length() - 1
+                        iv = int(cleaned, 16)
+                        if ((iv << shift) & ~mask_full) != 0:
+                            errors.append(
+                                f"Patch #{idx}: value_hex 0x{cleaned.upper()} ({iv}) sets bit(s) outside mask {f_mask_bin}b (0x{mask_full:X})."
+                            )
+                            continue
 
         # Auto-enrich with canonical verified coordinates from PSdZ CAFD
         p["did_hex"] = did_norm
-        p["start"] = f_start
-        p["end"] = f_end
+        if m_start is not None and m_end is not None:
+            p["start"] = m_start
+            p["end"] = m_end
+        if is_word_layout:
+            p["memory_layout"] = "ML_WORD"
         if f_mask_bin:
             p["mask"] = f"{f_mask_bin}b"
         m_name = str(mfn.get("name") or "").strip()
