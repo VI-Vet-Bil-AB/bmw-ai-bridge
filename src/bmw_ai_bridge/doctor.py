@@ -153,12 +153,29 @@ _VIRTUAL_VPN_ADAPTER_TOKENS = (
 
 
 def check_enet_routing_conflict(routes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Detect Windows 169.254.0.0/16 link-local route conflicts where a VPN/virtual adapter (e.g. Tailscale)
-    has lower or equal total metric than a physical Ethernet adapter, which breaks E-Sys/PSdZ TCP 6801 ENET links."""
+    """Detect Windows 169.254.0.0/16 link-local route conflicts where a VPN/virtual adapter (e.g. Tailscale,
+    VirtualBox Host-Only) has lower or equal total metric than a physical Ethernet adapter, which breaks
+    E-Sys/PSdZ TCP 6801 ENET links."""
     parsed_routes: list[dict[str, Any]] = []
     if routes is not None:
         parsed_routes = [dict(r) for r in routes if isinstance(r, dict)]
     elif os.name == "nt":
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$ad = @{}; "
+            "Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | ForEach-Object { $ad[$_.ifIndex] = $_ }; "
+            "Get-NetRoute -DestinationPrefix 169.254.0.0/16 -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { "
+            "$a = $ad[$_.InterfaceIndex]; "
+            "[PSCustomObject]@{ "
+            "InterfaceAlias = $_.InterfaceAlias; "
+            "InterfaceIndex = $_.InterfaceIndex; "
+            "RouteMetric = $_.RouteMetric; "
+            "InterfaceMetric = $_.InterfaceMetric; "
+            "HardwareInterface = if ($null -ne $a) { [bool]$a.HardwareInterface } else { $null }; "
+            "InterfaceDescription = if ($null -ne $a) { [string]$a.InterfaceDescription } else { '' }; "
+            "MediaType = if ($null -ne $a) { [string]$a.NdisPhysicalMedium } else { '' } "
+            "} } | ConvertTo-Json -Compress"
+        )
         try:
             res = subprocess.run(
                 [
@@ -166,18 +183,19 @@ def check_enet_routing_conflict(routes: list[dict[str, Any]] | None = None) -> d
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
-                    "Get-NetRoute -DestinationPrefix 169.254.0.0/16 -ErrorAction SilentlyContinue "
-                    "| Select-Object InterfaceAlias,InterfaceIndex,RouteMetric,InterfaceMetric "
-                    "| ConvertTo-Json -Compress",
+                    ps_script,
                 ],
                 capture_output=True,
                 text=True,
-                timeout=3.0,
+                timeout=8.0,
                 encoding="utf-8",
                 errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if res.returncode != 0:
+                return {"checked": False, "conflict": False, "routes_count": 0}
             raw = (res.stdout or "").strip()
-            if res.returncode == 0 and raw:
+            if raw:
                 import json as _json
 
                 obj = _json.loads(raw)
@@ -195,6 +213,19 @@ def check_enet_routing_conflict(routes: list[dict[str, Any]] | None = None) -> d
 
     eth_adapters: list[dict[str, Any]] = []
     vpn_adapters: list[dict[str, Any]] = []
+    extra_virtual_tokens = _VIRTUAL_VPN_ADAPTER_TOKENS + (
+        "virtualbox",
+        "vmware",
+        "vbox",
+        "nordlynx",
+        "warp",
+        "cloudflare",
+        "wintun",
+        "tap-windows",
+        "host-only",
+        "hyper-v",
+    )
+    wifi_tokens = ("wi-fi", "wifi", "wireless", "wlan", "802.11", "bluetooth")
     for r in parsed_routes:
         alias = str(r.get("InterfaceAlias") or "").strip()
         if not alias:
@@ -205,6 +236,9 @@ def check_enet_routing_conflict(routes: list[dict[str, Any]] | None = None) -> d
             i_met = int(r.get("InterfaceMetric") or 0)
         except (TypeError, ValueError):
             continue
+        hw_flag = r.get("HardwareInterface")
+        desc = str(r.get("InterfaceDescription") or "").strip()
+        media = str(r.get("MediaType") or "").strip().lower()
         entry = {
             "interface_alias": alias,
             "interface_index": if_idx,
@@ -212,10 +246,26 @@ def check_enet_routing_conflict(routes: list[dict[str, Any]] | None = None) -> d
             "interface_metric": i_met,
             "total_metric": r_met + i_met,
         }
+        if desc:
+            entry["interface_description"] = desc
         al_low = alias.lower()
-        if any(tok in al_low for tok in _VIRTUAL_VPN_ADAPTER_TOKENS):
+        desc_low = desc.lower()
+        combined_low = f"{al_low} {desc_low}"
+        if any(tok in combined_low for tok in extra_virtual_tokens) or hw_flag is False:
             vpn_adapters.append(entry)
-        elif any(tok in al_low for tok in ("ethernet", "enet", "lan", "realtek", "intel", "usb")):
+        elif (
+            media in ("1", "8", "9", "10", "wirelesslan", "wirelesswan", "native 802.11", "bluetooth")
+            or "802.11" in media
+            or "wireless" in media
+            or "bluetooth" in media
+            or any(wt in combined_low for wt in wifi_tokens)
+        ):
+            # Exclude wireless/WWAN/Bluetooth adapters regardless of whether HardwareInterface was populated.
+            # On Windows Get-NetAdapter, NdisPhysicalMedium: 1=WirelessLan, 8=WirelessWan, 9=Native 802.11, 10=Bluetooth, 14=802.3 Ethernet.
+            continue
+        elif hw_flag is True:
+            eth_adapters.append(entry)
+        elif any(tok in combined_low for tok in ("ethernet", "enet", "lan", "realtek", "intel", "usb", "local area", "lokalne")):
             eth_adapters.append(entry)
 
     if not eth_adapters or not vpn_adapters:
@@ -393,11 +443,19 @@ def run_doctor(cfg: BridgeConfig) -> dict[str, Any]:
         severity="warning",
     )
 
-    # 4. ISTA Registry & ISPIDATA
-    reg_install = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\ISTA", "InstallLocation")
-    reg_ver = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\ISTA", "ProductVersion")
-    reg_prog = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.Enabled")
-    reg_psdz = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.PsdzDataPath")
+    # 4. ISTA Registry & ISPIDATA (fall back to WOW6432Node on 64-bit Windows for standalone installs)
+    reg_install = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\ISTA", "InstallLocation") or _read_reg_value(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\BMWGroup\ISPI\ISTA", "InstallLocation"
+    )
+    reg_ver = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\ISTA", "ProductVersion") or _read_reg_value(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\BMWGroup\ISPI\ISTA", "ProductVersion"
+    )
+    reg_prog = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.Enabled") or _read_reg_value(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.Enabled"
+    )
+    reg_psdz = _read_reg_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.PsdzDataPath") or _read_reg_value(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\BMWGroup\ISPI\Rheingold", "BMW.Rheingold.Programming.PsdzDataPath"
+    )
     ispidata = os.environ.get("ISPIDATA") or _read_reg_value(
         winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment", "ISPIDATA"
     )
@@ -464,9 +522,9 @@ def run_doctor(cfg: BridgeConfig) -> dict[str, Any]:
 
     # 6. Toolchains & Compiled Bridge Workers
     import re as _re
-    java_exe = cfg.paths.java_home / "bin" / "java.exe"
-    if not java_exe.exists():
-        java_exe = Path(shutil.which("java") or "java")
+    cfg_java_exe = cfg.paths.java_home / "bin" / "java.exe"
+    java_home_exists = cfg_java_exe.is_file()
+    java_exe = cfg_java_exe if java_home_exists else Path(shutil.which("java") or "java")
     java_ver = _run_version([str(java_exe), "-version"])
     dotnet_ver = _run_version(["dotnet", "--version"])
     dotnet_built = _is_valid_pe_exe(cfg.workers.ista_dotnet_exe)
@@ -483,7 +541,13 @@ def run_doctor(cfg: BridgeConfig) -> dict[str, Any]:
     add(
         "toolchains",
         bool(java_ver) and (bool(dotnet_ver) or dotnet_built),
-        {"java": java_ver, "java_major": java_runtime_major, "dotnet_sdk": dotnet_ver},
+        {
+            "java": java_ver,
+            "java_major": java_runtime_major,
+            "java_home_exists": java_home_exists,
+            "java_exe": str(java_exe),
+            "dotnet_sdk": dotnet_ver,
+        },
     )
 
     add(

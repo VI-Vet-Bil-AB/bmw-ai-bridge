@@ -204,10 +204,56 @@ public final class EsysPsdzWorker {
         return roots;
     }
 
+    private static java.nio.file.Path canonicalizeNonReparsePath(java.nio.file.Path p) {
+        if (p == null) return null;
+        java.nio.file.Path norm = p.toAbsolutePath().normalize();
+        java.nio.file.Path rootComp = norm.getRoot();
+        if (rootComp == null) return norm;
+        // Walk TOP-DOWN so we never resolve through an NTFS junction/symlink ancestor,
+        // while still expanding Windows 8.3 short names AND benign non-redirecting OneDrive placeholders.
+        java.nio.file.Path cur = rootComp;
+        int nameCount = norm.getNameCount();
+        for (int i = 0; i < nameCount; i++) {
+            java.nio.file.Path seg = norm.getName(i);
+            java.nio.file.Path candidate = cur.resolve(seg);
+            try {
+                java.nio.file.attribute.BasicFileAttributes attrs = java.nio.file.Files.readAttributes(
+                    candidate,
+                    java.nio.file.attribute.BasicFileAttributes.class,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS
+                );
+                if (attrs.isSymbolicLink()) {
+                    return norm;
+                }
+                if (attrs.isOther()) {
+                    // Benign OneDrive/Cloud Files placeholder has the exact same canonical parent directory;
+                    // redirecting NTFS junctions/mount points point outside cur.
+                    java.nio.file.Path realParent = cur.toRealPath();
+                    java.nio.file.Path realCand = candidate.toRealPath();
+                    if (realCand.getParent() == null
+                        || !realCand.getParent().toString().equalsIgnoreCase(realParent.toString())) {
+                        return norm;
+                    }
+                    cur = realCand;
+                } else {
+                    cur = candidate.toRealPath();
+                }
+            } catch (java.nio.file.NoSuchFileException nsfe) {
+                for (int j = i; j < nameCount; j++) {
+                    cur = cur.resolve(norm.getName(j));
+                }
+                return cur.normalize();
+            } catch (Throwable ignored) {
+                return norm;
+            }
+        }
+        return cur.normalize();
+    }
+
     private static void addWriteRoot(List<java.nio.file.Path> roots, String rawDir) {
         if (rawDir == null || rawDir.isBlank()) return;
         try {
-            java.nio.file.Path p = java.nio.file.Paths.get(rawDir.trim()).toAbsolutePath().normalize();
+            java.nio.file.Path p = canonicalizeNonReparsePath(java.nio.file.Paths.get(rawDir.trim()));
             String pStr = p.toString().replace('/', '\\').replaceAll("\\\\+$", "");
             if (pStr.isEmpty()) return;
             for (java.nio.file.Path existing : roots) {
@@ -291,7 +337,7 @@ public final class EsysPsdzWorker {
     private static void assertPathUnderAllowedWriteRoots(String rawPath, boolean requireStrictDescendant) {
         java.nio.file.Path target;
         try {
-            target = java.nio.file.Paths.get(rawPath.trim()).toAbsolutePath().normalize();
+            target = canonicalizeNonReparsePath(java.nio.file.Paths.get(rawPath.trim()));
         } catch (Throwable t) {
             throw new IllegalArgumentException("Invalid write path: " + rawPath, t);
         }
@@ -461,12 +507,24 @@ public final class EsysPsdzWorker {
         } catch (Throwable t) {
             if (errors != null) errors.put("svt_ecu", compactErrorMessage(t));
         }
-        if (svtObj == null) {
+        if (svtObj == null || getSvtEcuList(svtObj).isEmpty()) {
             try {
                 VCM effVcm = vcm != null ? vcm : ServiceLocator.locate(VCM.class);
                 GenericPsdzResult<GenericFailureResponse<StandardSVT>> vcmSvt = effVcm.requestSVT(conn, SVTVersion.SVT_IST);
-                if (vcmSvt != null && vcmSvt.getResultObject() != null && vcmSvt.getResultObject().getResultObject() != null) {
-                    svtObj = new SVT(vcmSvt.getResultObject().getResultObject());
+                if (vcmSvt != null && vcmSvt.getResultObject() != null) {
+                    StandardSVT vcmStd = vcmSvt.getResultObject().getResultObject();
+                    if (vcmStd != null) {
+                        SVT vcmCandidate = new SVT(vcmStd);
+                        if (svtObj == null || !getSvtEcuList(vcmCandidate).isEmpty()) {
+                            svtObj = vcmCandidate;
+                        }
+                    }
+                    if ((svtObj == null || getSvtEcuList(svtObj).isEmpty()) && errors != null) {
+                        List<Map<String, Object>> fails = formatEcuFailures(vcmSvt.getResultObject().getFailures(), tryLocateLocalizer());
+                        if (!fails.isEmpty()) {
+                            errors.put("svt_vcm", GSON.toJson(fails));
+                        }
+                    }
                 }
             } catch (Throwable t) {
                 if (errors != null) errors.put("svt_vcm", compactErrorMessage(t));
@@ -501,34 +559,71 @@ public final class EsysPsdzWorker {
         return va.length() == 17 && vb.length() == 17 && va.equals(vb);
     }
 
+    private static boolean isUsableRealVin(String raw) {
+        if (raw == null || raw.isBlank()) return false;
+        String clean = raw.trim().toUpperCase(Locale.ROOT);
+        return StandardFA.isValidVin(clean)
+            && clean.matches("^[A-HJ-NPR-Z0-9]{17}$")
+            && !clean.matches("^(.)\\1{16}$");
+    }
+
     private static String verifyLiveVinMatches(Connection conn, String requestedVin, boolean requireVinIfRequested) throws Exception {
         VCM vcm = ServiceLocator.locate(VCM.class);
+        MessageLocalizer localizer = tryLocateLocalizer();
         String liveVin = null;
-        String vinErr = null;
+        List<String> vinErrs = new ArrayList<>();
         try {
             GenericPsdzResult<GenericFailureResponse<String>> vinRes = vcm.requestVINFromMaster(conn);
-            if (vinRes != null && vinRes.getResultObject() != null && vinRes.getResultObject().getResultObject() != null) {
-                liveVin = vinRes.getResultObject().getResultObject().trim().toUpperCase(Locale.ROOT);
-            }
-        } catch (Throwable t) {
-            vinErr = compactErrorMessage(t);
-        }
-        if (liveVin == null || liveVin.isBlank()) {
-            try {
-                GenericPsdzResult<GenericFailureResponse<StandardFA>> faRes = vcm.requestFA(conn);
-                if (faRes != null && faRes.getResultObject() != null && faRes.getResultObject().getResultObject() != null) {
-                    String faVin = faRes.getResultObject().getResultObject().getVIN();
-                    if (faVin != null && !faVin.isBlank()) {
-                        liveVin = faVin.trim().toUpperCase(Locale.ROOT);
+            if (vinRes != null && vinRes.getResultObject() != null) {
+                String raw = vinRes.getResultObject().getResultObject();
+                if (raw != null && !raw.isBlank()) {
+                    String cand = raw.trim().toUpperCase(Locale.ROOT);
+                    if (isUsableRealVin(cand)) {
+                        liveVin = cand;
+                    } else {
+                        vinErrs.add("vcm_vin: invalid placeholder/corrupt VIN '" + cand + "'");
+                    }
+                } else {
+                    List<Map<String, Object>> fails = formatEcuFailures(vinRes.getResultObject().getFailures(), localizer);
+                    if (!fails.isEmpty()) {
+                        vinErrs.add("vcm_vin: " + GSON.toJson(fails));
                     }
                 }
-            } catch (Throwable ignored) {}
+            }
+        } catch (Throwable t) {
+            vinErrs.add("vcm_vin: " + compactErrorMessage(t));
+        }
+        if (!isUsableRealVin(liveVin)) {
+            try {
+                GenericPsdzResult<GenericFailureResponse<StandardFA>> faRes = vcm.requestFA(conn);
+                if (faRes != null && faRes.getResultObject() != null) {
+                    StandardFA faObj = faRes.getResultObject().getResultObject();
+                    if (faObj != null) {
+                        String faVin = faObj.getVIN();
+                        if (faVin != null && !faVin.isBlank()) {
+                            String candFa = faVin.trim().toUpperCase(Locale.ROOT);
+                            if (isUsableRealVin(candFa)) {
+                                liveVin = candFa;
+                            } else {
+                                vinErrs.add("vcm_fa: invalid placeholder/corrupt VIN '" + candFa + "'");
+                            }
+                        }
+                    } else {
+                        List<Map<String, Object>> fails = formatEcuFailures(faRes.getResultObject().getFailures(), localizer);
+                        if (!fails.isEmpty()) {
+                            vinErrs.add("vcm_fa: " + GSON.toJson(fails));
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                vinErrs.add("vcm_fa: " + compactErrorMessage(t));
+            }
         }
         if (requestedVin != null && !requestedVin.isBlank()) {
             String want = requestedVin.trim().toUpperCase(Locale.ROOT);
             if (liveVin == null || liveVin.isBlank()) {
                 if (requireVinIfRequested) {
-                    String detail = (vinErr != null && !vinErr.isBlank()) ? (" (" + vinErr + ")") : "";
+                    String detail = !vinErrs.isEmpty() ? (" (" + String.join("; ", vinErrs) + ")") : "";
                     throw new IllegalStateException("Could not verify live vehicle VIN from VCM master for requested VIN '" + want + "'" + detail + ".");
                 }
                 return liveVin;
@@ -585,6 +680,7 @@ public final class EsysPsdzWorker {
             }
         }
 
+        int exitCode = 0;
         try {
             initPsdz(psdzRoot, dealerId, plantId, testerSerial, testerUsageCode, programmingUseCase);
             if (serverMode) {
@@ -596,6 +692,18 @@ public final class EsysPsdzWorker {
                 Map<String, Object> resp = dispatchCli(cmd, cmdArgs);
                 PROTO_OUT.println(GSON.toJson(resp));
             }
+        } catch (Throwable fatal) {
+            exitCode = 1;
+            fatal.printStackTrace(System.err);
+            if (!serverMode) {
+                try {
+                    Map<String, Object> errResp = new LinkedHashMap<>();
+                    errResp.put("ok", false);
+                    errResp.put("error", fatal.getClass().getSimpleName() + ": " + fatal.getMessage());
+                    PROTO_OUT.println(GSON.toJson(errResp));
+                } catch (Throwable ignored) {
+                }
+            }
         } finally {
             try {
                 if (cfg != null) {
@@ -603,7 +711,12 @@ public final class EsysPsdzWorker {
                 }
             } catch (Throwable ignored) {
             }
+            try {
+                PROTO_OUT.flush();
+            } catch (Throwable ignored) {
+            }
         }
+        System.exit(exitCode);
     }
 
     private static void initPsdz(
@@ -672,6 +785,23 @@ public final class EsysPsdzWorker {
         }
     }
 
+    private static String extractReqIdFallback(String rawLine) {
+        if (rawLine == null || rawLine.isEmpty()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("\"_req_id\"\\s*:\\s*\"([^\"]{1,128})\"")
+            .matcher(rawLine);
+        return m.find() ? m.group(1) : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static JsonElement parseJsonCompat(String raw) {
+        try {
+            return JsonParser.parseString(raw);
+        } catch (NoSuchMethodError oldGson) {
+            return new JsonParser().parse(raw);
+        }
+    }
+
     private static void runStdioLoop() throws Exception {
         BufferedReader br = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         String line;
@@ -681,10 +811,13 @@ public final class EsysPsdzWorker {
                 continue;
             }
             Map<String, Object> resp = new LinkedHashMap<>();
-            String reqId = null;
+            String reqId = extractReqIdFallback(trimmed);
             try {
-                JsonObject obj = JsonParser.parseString(trimmed).getAsJsonObject();
-                reqId = optString(obj, "_req_id");
+                JsonObject obj = parseJsonCompat(trimmed).getAsJsonObject();
+                String parsedReqId = optString(obj, "_req_id");
+                if (parsedReqId != null && !parsedReqId.isBlank()) {
+                    reqId = parsedReqId;
+                }
                 String cmd = optString(obj, "cmd");
                 if (cmd == null) cmd = "";
                 if ("quit".equals(cmd) || "exit".equals(cmd)) {
@@ -698,8 +831,26 @@ public final class EsysPsdzWorker {
                 if (reqId != null && !resp.containsKey("_req_id")) {
                     resp.put("_req_id", reqId);
                 }
+            } catch (LinkageError | AssertionError linkErr) {
+                resp = new LinkedHashMap<>();
+                resp.put("ok", false);
+                resp.put("error", linkErr.getClass().getSimpleName() + ": " + linkErr.getMessage());
+                if (reqId != null) {
+                    resp.put("_req_id", reqId);
+                }
             } catch (Error err) {
-                throw err;
+                try {
+                    Map<String, Object> fatalErr = new LinkedHashMap<>();
+                    fatalErr.put("ok", false);
+                    fatalErr.put("error", err.getClass().getSimpleName() + ": " + err.getMessage());
+                    if (reqId != null) {
+                        fatalErr.put("_req_id", reqId);
+                    }
+                    PROTO_OUT.println(GSON.toJson(fatalErr));
+                    PROTO_OUT.flush();
+                } catch (Throwable ignored) {
+                }
+                Runtime.getRuntime().halt(1);
             } catch (Throwable t) {
                 resp = new LinkedHashMap<>();
                 resp.put("ok", false);
@@ -908,7 +1059,7 @@ public final class EsysPsdzWorker {
             case "inspect_caf":
                 res = handleCaf(
                     reqString(req, "target"),
-                    optBool(req, "include_xml", false),
+                    optBool(req, "include_xml", "decrypt_caf".equals(cmd)),
                     optString(req, "did_filter")
                 );
                 break;
@@ -1159,7 +1310,7 @@ public final class EsysPsdzWorker {
             if (v == null || v.isBlank()) v = hdr.getAttribute("vin");
             if (v == null || v.isBlank()) return null;
             String clean = v.trim().toUpperCase(Locale.ROOT);
-            return StandardFA.isValidVin(clean) ? clean : null;
+            return isUsableRealVin(clean) ? clean : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -1217,19 +1368,25 @@ public final class EsysPsdzWorker {
         if (cps.length >= 30 && isAllZeroOrPlaceholderVinBytes(cps, cps.length - 17, cps.length)) {
             return true;
         }
-        // Coding 2 CPS has non-zero header (date + tester + license) followed by 7-char short VIN.
-        if (cps.length >= 20 && cps.length < 30 && isAllZeroOrPlaceholderVinBytes(cps, cps.length - 7, cps.length)) {
+        // Coding 2 CPS is 18 bytes: date(3) + testerNumber(3) + license/vpc(5) + 7-char short VIN.
+        if (cps.length >= 18 && cps.length < 30 && isAllZeroOrPlaceholderVinBytes(cps, cps.length - 7, cps.length)) {
             return true;
         }
         return false;
     }
 
-    private static void restoreAuthenticCoding1CpsIfZero(NCD ncd, String rawVin) {
+    private static void restoreAuthenticCoding1CpsIfZero(NCD ncd, String rawVin, boolean forceOverride) {
         if (ncd == null || isAdvancedCodingNcd(ncd)) return;
-        if (rawVin == null || rawVin.isBlank() || !StandardFA.isValidVin(rawVin)) return;
-        if (isPlaceholderZeroCps(ncd.getCodingProofStamp())) {
-            ncd.setCodingProofStamp(byteArrayToIntArray(new VIN(rawVin).getCPS()));
+        if (rawVin == null || rawVin.isBlank()) return;
+        String cleanVin = rawVin.trim().toUpperCase(Locale.ROOT);
+        if (!isUsableRealVin(cleanVin)) return;
+        if (forceOverride || isPlaceholderZeroCps(ncd.getCodingProofStamp())) {
+            ncd.setCodingProofStamp(byteArrayToIntArray(new VIN(cleanVin).getCPS()));
         }
+    }
+
+    private static void restoreAuthenticCoding1CpsIfZero(NCD ncd, String rawVin) {
+        restoreAuthenticCoding1CpsIfZero(ncd, rawVin, false);
     }
 
     private static boolean cpsMatchesVin(int[] cps, String rawVin, boolean isAdvanced) {
@@ -1252,7 +1409,7 @@ public final class EsysPsdzWorker {
             }
             return true;
         }
-        if (cps.length >= 20) {
+        if (cps.length >= 18) {
             if (expectedShort7.length != 7) return false;
             int offset = cps.length - 7;
             for (int i = 0; i < 7; i++) {
@@ -1269,17 +1426,30 @@ public final class EsysPsdzWorker {
         if (ncd == null) {
             throw new IllegalArgumentException("NCD is null");
         }
-        if (cpsFa != null && cpsFa.getVIN() != null && !cpsFa.getVIN().isBlank()) {
+        String rawVin = (fallbackRawVin != null && !fallbackRawVin.isBlank())
+            ? fallbackRawVin.trim().toUpperCase(Locale.ROOT)
+            : null;
+        if (rawVin != null && !isUsableRealVin(rawVin)) {
+            throw new IllegalArgumentException("Invalid or placeholder VIN for CPS update: '" + rawVin + "'");
+        }
+        if (cpsFa != null && rawVin != null) {
+            String faVinNow = cpsFa.getVIN() != null ? cpsFa.getVIN().trim().toUpperCase(Locale.ROOT) : "";
+            if (!faVinNow.equals(rawVin)) {
+                if (!trySetHeaderVin(cpsFa, rawVin)) {
+                    // Explicit ECE/RoW non-NHTSA VIN override cannot be stored in FA header;
+                    // do not fall back to the stale template FA VIN!
+                    cpsFa = null;
+                }
+            }
+        }
+        if (cpsFa != null && isUsableRealVin(cpsFa.getVIN())) {
             NCD updated = logic.updateCps(ncd, cpsFa);
             if (updated == null) {
                 throw new IllegalStateException("PSdZ logic.updateCps returned null");
             }
             return updated;
         }
-        String rawVin = (fallbackRawVin != null && !fallbackRawVin.isBlank())
-            ? fallbackRawVin.trim().toUpperCase(Locale.ROOT)
-            : null;
-        if (rawVin != null && StandardFA.isValidVin(rawVin)) {
+        if (rawVin != null && isUsableRealVin(rawVin)) {
             byte[] cpsBytes = new VIN(rawVin).getCPS();
             int[] expectedCps = byteArrayToIntArray(cpsBytes);
             if (!isAdvancedCodingNcd(ncd)) {
@@ -1877,7 +2047,7 @@ public final class EsysPsdzWorker {
                 throw new IllegalArgumentException("Malformed hex bitmask: '" + maskStr + "'");
             }
             val = new BigInteger(hx, 16);
-        } else if (t.matches("^[01]+b$")) {
+        } else if (t.matches("^[01]{2,}b$")) {
             String bits = t.substring(0, t.length() - 1);
             val = new BigInteger(bits, 2);
         } else if (t.matches("^[0-9A-Fa-f]+$")) {
@@ -1919,7 +2089,7 @@ public final class EsysPsdzWorker {
                 if (t.substring(0, t.length() - 1).length() > uHexChars) {
                     return true;
                 }
-            } else if (t.matches("^[01]+b$")) {
+            } else if (t.matches("^[01]{2,}b$")) {
                 if (t.length() - 1 > uBits) {
                     return true;
                 }
@@ -2488,12 +2658,16 @@ public final class EsysPsdzWorker {
                 out.put("signature_len", sig.length);
                 out.put("signature_hex", bytesToHex(sig));
             } else {
+                String rsn = "Logic.signCodingData returned empty signature";
                 out.put("signed", false);
-                out.put("reason", "Logic.signCodingData returned empty signature");
+                out.put("reason", rsn);
+                out.put("error", rsn);
             }
         } catch (Throwable t) {
+            String rsn = t.getClass().getSimpleName() + ": " + t.getMessage();
             out.put("signed", false);
-            out.put("reason", t.getClass().getSimpleName() + ": " + t.getMessage());
+            out.put("reason", rsn);
+            out.put("error", rsn);
         }
         out.put("ok", signed);
         if (signed && outNcdFile != null && !outNcdFile.isBlank()) {
@@ -2571,9 +2745,9 @@ public final class EsysPsdzWorker {
                 throw new IllegalStateException("PSdZ generateNoVehicleNCD returned empty result for " + sgbmId);
             }
             baseNcd = ncds[0];
-            String rawVinGen = optString(req, "vin");
-            if (rawVinGen == null || rawVinGen.isBlank()) rawVinGen = extractRawHeaderVin(faXmlTmp);
-            restoreAuthenticCoding1CpsIfZero(baseNcd, rawVinGen);
+            String explicitVinGen = optString(req, "vin");
+            String rawVinGen = (explicitVinGen != null && !explicitVinGen.isBlank()) ? explicitVinGen : extractRawHeaderVin(faXmlTmp);
+            restoreAuthenticCoding1CpsIfZero(baseNcd, rawVinGen, explicitVinGen != null && !explicitVinGen.isBlank());
         } else if (blocksSpec != null && !blocksSpec.isBlank()) {
             baseNcd = buildNcdFromBlocks(sgbmId, cafDoc, parseBlocksSpec(blocksSpec));
         } else {
@@ -3194,6 +3368,7 @@ public final class EsysPsdzWorker {
                         Map<String, Object> d = new LinkedHashMap<>();
                         d.put("did_hex", didHex);
                         d.put("datagroup", dgName);
+                        d.put("datagroup_class", g.get("datagroup_class"));
                         d.put("function_name", fn.get("name"));
                         d.put("function_index", fn.get("index"));
                         d.put("start", start);
@@ -3220,6 +3395,7 @@ public final class EsysPsdzWorker {
                 Map<String, Object> rbd = new LinkedHashMap<>();
                 rbd.put("did_hex", didHex);
                 rbd.put("datagroup", dgName);
+                rbd.put("datagroup_class", g.get("datagroup_class"));
                 rbd.put("length_changed", lengthChanged);
                 if (hasUnmappedByteDiff) {
                     rbd.put("unmapped_bytes_changed", true);
@@ -3990,13 +4166,29 @@ public final class EsysPsdzWorker {
         String talFilterFile = optString(req, "tal_filter_file");
         boolean hasFilterFile = talFilterFile != null && !talFilterFile.isBlank();
         boolean codingOnly = optBool(req, "coding_only", false);
+        boolean includeExplicitlyProvided = req != null && req.has("include_ecus_hex") && !req.get("include_ecus_hex").isJsonNull();
         List<String> includeHex = optStringList(req, "include_ecus_hex");
         List<String> excludeHex = optStringList(req, "exclude_ecus_hex");
 
+        if (includeExplicitlyProvided && includeHex.isEmpty()) {
+            throw new IllegalArgumentException(
+                "include_ecus_hex was explicitly provided as empty — refusing to fall back to all ECUs (fail-closed)."
+            );
+        }
         if (hasFilterFile && (codingOnly || !includeHex.isEmpty())) {
             throw new IllegalArgumentException(
                 "Cannot combine tal_filter_file with coding_only=true or include_ecus_hex (would silently overwrite rules from tal_filter_file)."
             );
+        }
+        if (!includeHex.isEmpty() && !excludeHex.isEmpty()) {
+            Set<Integer> incSet = new LinkedHashSet<>();
+            for (DiagAddress da : parseDiagAddressArray(includeHex)) incSet.add(da.getOffsetAsInt());
+            for (DiagAddress da : parseDiagAddressArray(excludeHex)) incSet.remove(da.getOffsetAsInt());
+            if (incSet.isEmpty()) {
+                throw new IllegalArgumentException(
+                    "exclude_ecus_hex eliminates all ECUs specified in include_ecus_hex — resulting TAL filter would target zero ECUs."
+                );
+            }
         }
         if (hasFilterFile) {
             String xml = readXmlFileSafely(talFilterFile);
@@ -4496,10 +4688,19 @@ public final class EsysPsdzWorker {
                     if (includeXml) {
                         out.put("tal_xml", tal.getAsXML());
                     }
+                } else {
+                    out.put("tal_error", "PSdZ logic.generateTAL returned null");
                 }
             } catch (Throwable talErr) {
                 out.put("tal_error", talErr.getClass().getSimpleName() + ": " + talErr.getMessage());
             }
+        }
+        boolean talOk = !out.containsKey("tal_error") && out.containsKey("tal_line_count");
+        out.put("tal_ok", talOk);
+        if (out.containsKey("tal_error")) {
+            out.put("ok", false);
+            out.put("partial_ok", svtSoll != null);
+            out.put("error", out.get("tal_error"));
         }
 
         return out;
@@ -4838,6 +5039,12 @@ public final class EsysPsdzWorker {
                         }
                     }
                 }
+                boolean cafdOk = (res != null) && (!mappings.isEmpty() || errors.isEmpty());
+                out.put("ok", cafdOk);
+                out.put("partial_errors", !errors.isEmpty());
+                if (!cafdOk) {
+                    out.put("error", res == null ? "PSdZ calculatePotentialCafds returned null" : ("PSdZ calculatePotentialCafds returned errors: " + GSON.toJson(errors)));
+                }
                 out.put("istep", istep.trim());
                 out.put("mapping_count", mappings.size());
                 out.put("total_cafd_count", totalCafds);
@@ -4903,6 +5110,12 @@ public final class EsysPsdzWorker {
                             errors.add(localizeMessage(localizer, msg));
                         }
                     }
+                }
+                boolean sweOk = (res != null) && (!ecusOut.isEmpty() || errors.isEmpty());
+                out.put("ok", sweOk);
+                out.put("partial_errors", !errors.isEmpty());
+                if (!sweOk) {
+                    out.put("error", res == null ? "PSdZ calculatePotentialSoftwareUnits returned null" : ("PSdZ calculatePotentialSoftwareUnits returned errors: " + String.join("; ", errors)));
                 }
                 out.put("istep", istep.trim());
                 out.put("ecu_count", ecusOut.size());
@@ -5483,6 +5696,7 @@ public final class EsysPsdzWorker {
             Map<String, Object> dg = new LinkedHashMap<>();
             dg.put("did_hex", didHex);
             dg.put("group_name", g.get("name"));
+            dg.put("datagroup_class", g.get("datagroup_class"));
             dg.put("units", g.get("units"));
             dg.put("len_a", rawA != null ? rawA.length : 0);
             dg.put("len_b", rawB != null ? rawB.length : 0);
@@ -5559,6 +5773,12 @@ public final class EsysPsdzWorker {
     }
 
     private static LiveConnContext openPsdzConnection(JsonObject req) throws Exception {
+        boolean wantAuth29 = optBool(req, "perform_auth_service29", optBool(req, "perform_auth29", false))
+            || optBool(req, "unlock_gateway", false);
+        return openPsdzConnection(req, wantAuth29);
+    }
+
+    private static LiveConnContext openPsdzConnection(JsonObject req, boolean enableAuth29) throws Exception {
         String ifaceRaw = optString(req, "interface");
         String normIface = (ifaceRaw == null || ifaceRaw.isBlank()) ? "ETHERNET" : ifaceRaw.trim().toUpperCase(Locale.ROOT);
         Set<String> allowedIcom = Set.of("ICOM", "ICOM_ENET", "ICOM_DIRECT", "ICOM_P", "ICOM_VCPI", "ICOM_DCAN", "ICOM_D", "ICOM_DOIP");
@@ -5678,10 +5898,15 @@ public final class EsysPsdzWorker {
         try {
             SecureDiagnostics secDiag = ServiceLocator.locate(SecureDiagnostics.class);
             if (secDiag != null) {
-                boolean suppressAuth29 = !optBool(req, "perform_auth29", false);
-                secDiag.suppressTlsAndAuthService29(suppressAuth29);
+                secDiag.suppressTlsAndAuthService29(!enableAuth29);
+            } else if (enableAuth29) {
+                throw new IllegalStateException("PSdZ SecureDiagnostics service is unavailable; cannot perform Auth Service 0x29 / gateway unlock.");
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (enableAuth29) {
+                throw (t instanceof Exception) ? (Exception) t : new IllegalStateException("Failed to configure Auth Service 0x29: " + compactErrorMessage(t), t);
+            }
+        }
         ctx.conn = (ts != null) ? builder.open() : builder.openAndIdentify();
         return ctx;
     }
@@ -6393,7 +6618,19 @@ public final class EsysPsdzWorker {
             }
         }
 
-        LiveConnContext ctx = openPsdzConnection(req);
+        // Optional official PSdZ Service 29 / Gateway unlock check (uses only installed legal certificates)
+        boolean performAuth29 = optBool(req, "perform_auth_service29", true);
+        boolean doUnlockGw = optBool(req, "unlock_gateway", false);
+        // Verify explicit 17-char VIN is provided BEFORE opening any live vehicle connection for Auth29 / gateway unlock!
+        String reqVin = optString(req, "vin");
+        if ((performAuth29 || doUnlockGw) && (reqVin == null || reqVin.isBlank())) {
+            throw new IllegalArgumentException(
+                "perform_auth_service29=true / unlock_gateway=true requires explicit 17-character vin for live VIN verification "
+                + "(pass vin=... or set perform_auth_service29=false for passive read-only status)"
+            );
+        }
+
+        LiveConnContext ctx = openPsdzConnection(req, performAuth29 || doUnlockGw);
         Connection conn = ctx.conn;
         Map<String, Object> out = new LinkedHashMap<>();
         Map<String, String> errors = new LinkedHashMap<>();
@@ -6405,17 +6642,6 @@ public final class EsysPsdzWorker {
             Set<String> addrFilter = normalizeHexFilterSet(optStringList(req, "diag_addrs"));
             out.put("sections", new ArrayList<>(sections));
 
-            // Optional official PSdZ Service 29 / Gateway unlock check (uses only installed legal certificates)
-            boolean performAuth29 = optBool(req, "perform_auth_service29", true);
-            boolean doUnlockGw = optBool(req, "unlock_gateway", false);
-            // Verify live VIN matches requested 17-char VIN BEFORE ANY Service 29 auth or unlockGateway call!
-            String reqVin = optString(req, "vin");
-            if ((performAuth29 || doUnlockGw) && (reqVin == null || reqVin.isBlank())) {
-                throw new IllegalArgumentException(
-                    "perform_auth_service29=true / unlock_gateway=true requires explicit 17-character vin for live VIN verification "
-                    + "(pass vin=... or set perform_auth_service29=false for passive read-only status)"
-                );
-            }
             if (performAuth29 || doUnlockGw || (reqVin != null && !reqVin.isBlank())) {
                 String verifiedLiveVin = verifyLiveVinMatches(conn, reqVin, true);
                 if (verifiedLiveVin != null && !verifiedLiveVin.isBlank()) {
@@ -6426,13 +6652,20 @@ public final class EsysPsdzWorker {
             boolean unlockOk = !doUnlockGw;
             if (performAuth29 || doUnlockGw) {
                 SecureDiagnostics secDiag = ServiceLocator.locate(SecureDiagnostics.class);
+                if (secDiag == null) {
+                    throw new IllegalStateException("PSdZ SecureDiagnostics service is unavailable.");
+                }
                 if (performAuth29) {
                     try {
                         secDiag.checkAndPerformAuthService29IfNeeded(conn);
                         out.put("auth_service29_checked", true);
                     } catch (Throwable t) {
                         authOk = false;
-                        errors.put("secure_diagnostics_auth", compactErrorMessage(t));
+                        String msg = compactErrorMessage(t);
+                        if (msg.toLowerCase(Locale.ROOT).contains("callback handler must not be null")) {
+                            msg = "Auth Service 0x29 requires a registered BMW Service 0x29 client certificate callback handler (not configured in headless PSdZ worker). PSdZ: " + msg;
+                        }
+                        errors.put("secure_diagnostics_auth", msg);
                     }
                 }
                 if (doUnlockGw && authOk) {
@@ -6442,7 +6675,11 @@ public final class EsysPsdzWorker {
                         unlockOk = true;
                     } catch (Throwable t) {
                         unlockOk = false;
-                        errors.put("secure_diagnostics_unlock", compactErrorMessage(t));
+                        String msg = compactErrorMessage(t);
+                        if (msg.toLowerCase(Locale.ROOT).contains("callback handler must not be null")) {
+                            msg = "Gateway unlock via Auth Service 0x29 requires a registered BMW Service 0x29 client certificate callback handler (not configured in headless PSdZ worker). PSdZ: " + msg;
+                        }
+                        errors.put("secure_diagnostics_unlock", msg);
                     }
                 }
                 if (!authOk || !unlockOk) {
@@ -7046,7 +7283,7 @@ public final class EsysPsdzWorker {
         }
     }
 
-    private static void validateFdlValueAgainstStorage(Element fnEl, String resolvedHex, boolean isWordLayout, boolean isCoding23) {
+    private static String validateFdlValueAgainstStorage(Element fnEl, Element interpEl, String resolvedHex, boolean isWordLayout, boolean isCoding23) {
         String cleanHex = resolvedHex.trim().replace("0x", "").replace("0X", "").replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
         if (cleanHex.isEmpty() || !cleanHex.matches("^[0-9A-F]+$")) {
             throw new IllegalArgumentException("Invalid hex value for FDL patch: " + resolvedHex);
@@ -7064,17 +7301,17 @@ public final class EsysPsdzWorker {
                 );
             }
             validateCoding23ValueAgainstStorage(fnEl, cleanHex);
-            return;
+            return cleanHex;
         }
 
         // Coding 1: strictly validate against <storageInfo> start/end/mask so NcdOperations.writeMaskedValueArrayToNcd
         // (which ORs (val << shift) without masking by mask!) can NEVER corrupt adjacent bit-masked functions!
         Element si = firstChildElement(fnEl, "storageInfo");
-        if (si == null) return;
+        if (si == null) return cleanHex;
         int start = parseIntSafe(childText(si, "start"), -1);
         int end = parseIntSafe(childText(si, "end"), start);
         String maskStr = childText(si, "mask");
-        if (start < 0 || end < start) return;
+        if (start < 0 || end < start) return cleanHex;
 
         int unitBytes = isWordLayout ? 2 : 1;
         int fullUnitMask = isWordLayout ? 0xFFFF : 0xFF;
@@ -7120,7 +7357,7 @@ public final class EsysPsdzWorker {
                     String.format("Coding 1 WORDLSB/WORDMSB FDL value 0x%s has non-zero upper byte (PSdZ CafParser truncates <unitVal> to 8 bits)", cleanHex)
                 );
             }
-            return;
+            return cleanHex;
         }
 
         // Multi-unit span
@@ -7141,15 +7378,16 @@ public final class EsysPsdzWorker {
                     }
                 }
             }
+            return cleanHex;
         } else if (explicitMulti) {
             if (explicitMaskBig.bitLength() > spanBytes * 8) {
                 throw new IllegalArgumentException(
                     "FDL multi-unit bitmask width (" + explicitMaskBig.bitLength() + " bits) exceeds storage span (" + (spanBytes * 8) + " bits)"
                 );
             }
-            if (valBytes.length != spanBytes) {
+            if (valBytes.length > spanBytes) {
                 throw new IllegalArgumentException(
-                    "FDL multi-unit masked value requires exact " + spanBytes + " bytes, got " + valBytes.length + " bytes (hex=" + cleanHex + ")"
+                    "FDL multi-unit masked value exceeds storage span (" + spanBytes + " bytes), got " + valBytes.length + " bytes (hex=" + cleanHex + ")"
                 );
             }
             int shift = explicitMaskBig.getLowestSetBit();
@@ -7163,16 +7401,39 @@ public final class EsysPsdzWorker {
                     "FDL value 0x" + cleanHex + " exceeds max value 0x" + maxVal.toString(16).toUpperCase(Locale.ROOT)
                 );
             }
+            // PSdZ NcdOperations.writeMaskedValueArrayToNcd (UnitSize.ARRAY) requires exact spanUnits <unitVal>
+            // elements and writes them directly without bit-shifting. Perform big-endian RMW against existing
+            // <unitVal> bytes so all spanUnits elements are emitted cleanly and isWordLayout checks even pairs.
+            byte[] curBytes = new byte[spanBytes];
+            if (interpEl != null) {
+                String curHex = extractCondOrInterpHex(interpEl, false, unitBytes * 2);
+                if (curHex != null && !curHex.isBlank()) {
+                    byte[] parsedCur = hexToBytes(curHex);
+                    int copyLen = Math.min(parsedCur.length, spanBytes);
+                    System.arraycopy(parsedCur, parsedCur.length - copyLen, curBytes, spanBytes - copyLen, copyLen);
+                }
+            }
+            BigInteger curBig = new BigInteger(1, curBytes);
+            BigInteger merged = curBig.andNot(explicitMaskBig).or(vBig.shiftLeft(shift).and(explicitMaskBig));
+            byte[] rawMerged = merged.toByteArray();
+            byte[] outBytes = new byte[spanBytes];
+            int srcOff = (rawMerged.length > 0 && rawMerged[0] == 0) ? 1 : 0;
+            int srcLen = rawMerged.length - srcOff;
+            if (srcLen > spanBytes) {
+                throw new IllegalArgumentException("Merged multi-unit FDL value exceeds storage span (" + spanBytes + " bytes)");
+            }
+            System.arraycopy(rawMerged, srcOff, outBytes, spanBytes - srcLen, srcLen);
             if (isWordLayout) {
-                for (int i = 0; i < valBytes.length; i += 2) {
-                    if (valBytes[i] != 0) {
+                for (int i = 0; i < outBytes.length; i += 2) {
+                    if (outBytes[i] != 0) {
                         throw new IllegalArgumentException(
                             String.format("Coding 1 WORDLSB/WORDMSB FDL word[%d] 0x%02X%02X has non-zero upper byte (PSdZ CafParser truncates <unitVal> to 8 bits)",
-                                i / 2, valBytes[i] & 0xFF, valBytes[i + 1] & 0xFF)
+                                i / 2, outBytes[i] & 0xFF, outBytes[i + 1] & 0xFF)
                         );
                     }
                 }
             }
+            return bytesToHex(outBytes);
         } else {
             int m = explicitMaskBig.intValue() & fullUnitMask;
             if (m == 0) {
@@ -7211,6 +7472,7 @@ public final class EsysPsdzWorker {
                     }
                 }
             }
+            return cleanHex;
         }
     }
 
@@ -7248,9 +7510,9 @@ public final class EsysPsdzWorker {
                 throw new IllegalStateException("PSdZ generateNoVehicleNCD returned empty result for " + sgbmId);
             }
             baseNcd = ncds[0];
-            String rawVinGen = optString(req, "vin");
-            if (rawVinGen == null || rawVinGen.isBlank()) rawVinGen = extractRawHeaderVin(faXmlTmp);
-            restoreAuthenticCoding1CpsIfZero(baseNcd, rawVinGen);
+            String explicitVinGen = optString(req, "vin");
+            String rawVinGen = (explicitVinGen != null && !explicitVinGen.isBlank()) ? explicitVinGen : extractRawHeaderVin(faXmlTmp);
+            restoreAuthenticCoding1CpsIfZero(baseNcd, rawVinGen, explicitVinGen != null && !explicitVinGen.isBlank());
         } else if (blocksSpec != null && !blocksSpec.isBlank()) {
             Document cafDocTmp = loadCafDoc(cafTarget);
             baseNcd = buildNcdFromBlocks(sgbmId, cafDocTmp, parseBlocksSpec(blocksSpec));
@@ -7606,7 +7868,7 @@ public final class EsysPsdzWorker {
             }
 
             // CRITICAL: validate value against <storageInfo> bitmask & byte-span BEFORE mutating XML!
-            validateFdlValueAgainstStorage(matchedFn, resolvedHex, isWordLayout, fnIsCoding23);
+            resolvedHex = validateFdlValueAgainstStorage(matchedFn, interpEl, resolvedHex, isWordLayout, fnIsCoding23);
 
             // Always ensure <paramName> is first child of <interpretation> (XSD minOccurs=1)
             Element pnEl = firstChildElement(interpEl, "paramName");
@@ -7890,8 +8152,8 @@ public final class EsysPsdzWorker {
             Connection conn = ctx.conn;
             try {
                 String verifiedLiveVin = verifyLiveVinMatches(conn, optString(req, "vin"), true);
-                if (verifiedLiveVin == null || verifiedLiveVin.length() != 17) {
-                    throw new SecurityException("Live IDR operation '" + m + "' requires a verified 17-char vehicle VIN (got '" + verifiedLiveVin + "').");
+                if (verifiedLiveVin == null || !StandardFA.isValidVin(verifiedLiveVin) || verifiedLiveVin.matches("^(.)\\1{16}$")) {
+                    throw new SecurityException("Live IDR operation '" + m + "' requires a verified valid 17-char vehicle VIN (got '" + verifiedLiveVin + "').");
                 }
                 // Inspect existing manifests inside backupDir safely (NOFOLLOW_LINKS + 1 MiB cap + strict VIN schema)
                 File idrMan = new File(backupDir, "idr_manifest.json");
@@ -8658,12 +8920,14 @@ public final class EsysPsdzWorker {
 
         NodeList sweHeaders = elementsByLocalName(doc, "sweHeader");
         int unitHexWidth = 2;
+        String topMemLayout = "";
         if (sweHeaders != null && sweHeaders.getLength() > 0 && sweHeaders.item(0).getNodeType() == Node.ELEMENT_NODE) {
             Element sh = (Element) sweHeaders.item(0);
             res.put("ncd_sign_address", sh.getAttribute("ncdSignAddress"));
             String memLayout = sh.getAttribute("memoryLayout");
-            res.put("memory_layout", memLayout);
-            if (isWordMemoryLayout(memLayout)) {
+            topMemLayout = memLayout != null ? memLayout : "";
+            res.put("memory_layout", topMemLayout);
+            if (isWordMemoryLayout(topMemLayout)) {
                 unitHexWidth = 4;
             }
         }
@@ -8688,6 +8952,9 @@ public final class EsysPsdzWorker {
             gm.put("address", addr);
             gm.put("name", dg.getAttribute("name"));
             gm.put("datagroup_class", dg.getAttribute("datagroupClass"));
+            if (!topMemLayout.isBlank()) {
+                gm.put("memory_layout", topMemLayout);
+            }
             String unitsStr = dg.getAttribute("units");
             if (unitsStr != null && !unitsStr.isEmpty()) {
                 String cleanUnits = unitsStr.trim().replace("0x", "").replace("0X", "");
@@ -9001,6 +9268,32 @@ public final class EsysPsdzWorker {
         } catch (Throwable ignored) {
         }
 
+        // Header.setVIN rejects ~91% of real ECE/RoW VINs on US NHTSA mod-11 check digit.
+        // Strip vinLong/vin from <header> and retry official FA.parseXML so <vpc>, <created>, and extended FA metadata are preserved!
+        Element hdrStrip = findFirstByLocalName(doc.getDocumentElement(), "header");
+        if (hdrStrip != null && (hdrStrip.hasAttribute("vinLong") || hdrStrip.hasAttribute("vin"))) {
+            boolean hadVinLong = hdrStrip.hasAttribute("vinLong");
+            String savedVinLong = hadVinLong ? hdrStrip.getAttribute("vinLong") : null;
+            boolean hadVin = hdrStrip.hasAttribute("vin");
+            String savedVin = hadVin ? hdrStrip.getAttribute("vin") : null;
+            try {
+                hdrStrip.removeAttribute("vinLong");
+                hdrStrip.removeAttribute("vin");
+                String sanitizedFaXml = documentToString(doc);
+                FA sanitized = new FA();
+                sanitized.parseXML(sanitizedFaXml);
+                if (sanitized.isValid() || !requireValid) {
+                    if (sanitized.getEntwicklungsbaureihe() != null || sanitized.isValid()) {
+                        return sanitized;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (hadVinLong) hdrStrip.setAttribute("vinLong", savedVinLong);
+                if (hadVin) hdrStrip.setAttribute("vin", savedVin);
+            }
+        }
+
         Element faEl = findFirstByLocalName(doc.getDocumentElement(), "fa");
         Element stdEl = null;
         if (faEl != null) {
@@ -9108,11 +9401,11 @@ public final class EsysPsdzWorker {
         SGBMID sgbmId = resolveSgbmId(cafTarget);
 
         NCD[] ncds = generateNoVehicleNcdSafe(new SGBMID[]{sgbmId}, fa, fp);
-        String rawVinGen = optString(req, "vin");
-        if (rawVinGen == null || rawVinGen.isBlank()) rawVinGen = extractRawHeaderVin(faXml);
+        String explicitVinGen = optString(req, "vin");
+        String rawVinGen = (explicitVinGen != null && !explicitVinGen.isBlank()) ? explicitVinGen : extractRawHeaderVin(faXml);
         boolean cpsPlaceholderZero = false;
         if (ncds != null && ncds.length > 0 && ncds[0] != null) {
-            restoreAuthenticCoding1CpsIfZero(ncds[0], rawVinGen);
+            restoreAuthenticCoding1CpsIfZero(ncds[0], rawVinGen, explicitVinGen != null && !explicitVinGen.isBlank());
             cpsPlaceholderZero = isPlaceholderZeroCps(ncds[0].getCodingProofStamp());
         }
         String outNcdFile = optString(req, "out_ncd_file");
@@ -9129,8 +9422,14 @@ public final class EsysPsdzWorker {
             out.put("error", "PSdZ generateNoVehicleNCD returned empty/null result for " + sgbmId);
         }
         if (cpsPlaceholderZero) {
+            boolean isAdvGen = genOk && isAdvancedCodingNcd(ncds[0]);
             out.put("cps_placeholder_zero", true);
-            out.put("warning", "Generated Coding 2/3 NCD carries a placeholder all-zero CPS (ECE/RoW VIN); do not flash directly without live CPS stamping.");
+            out.put(
+                "warning",
+                isAdvGen
+                    ? "Generated Coding 2/3 NCD carries a placeholder all-zero CPS (ECE/RoW VIN); do not flash directly without live CPS stamping."
+                    : "Generated Coding 1 NCD carries a placeholder all-zero CPS (missing or invalid VIN); pass a valid 17-char VIN or stamp CPS before coding."
+            );
         }
         out.put("sgbmid", sgbmId.toString());
         String genCafGen = detectCodingGenerationForCaf(cafTarget);

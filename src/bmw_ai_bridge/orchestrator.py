@@ -791,7 +791,8 @@ class ExecutionOrchestrator:
                 fa_xml_path=spec.fa_xml_for_target,
                 vin=eff_vin,
             )
-            max_age = self._effective_telemetry_max_age(spec.risk)
+            base_max_age = self._effective_telemetry_max_age(spec.risk)
+            max_age = base_max_age if not dry_run else max(60.0, base_max_age)
             fresh_ctx = self.fresh_vehicle_ctx(eff_vin, voltage_max_age_s=max_age, rpm_max_age_s=max_age)
             drivetrain = str(fresh_ctx.get("drivetrain") or "")
             # On live writes with measured telemetry enforced, ensure target IP & transport family match where this VIN was verified!
@@ -1024,12 +1025,19 @@ class ExecutionOrchestrator:
                 res["error"] = f"Audit log write failed during dry-run; registered plan was revoked (fail-closed): {audit_err}"
             return res
 
+        def _safe_block_audit(event_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+            try:
+                self.safety.write_audit(event_name, payload)
+                return {}
+            except OSError as audit_err:
+                return {"audit_write_error": str(audit_err)}
+
         # Phase 2 (live): pre-check safety BEFORE touching bus (so blocked calls never disturb bus),
         # then acquire bus lease FIRST and atomically re-check preflight + consume plan INSIDE the lease!
         try:
             ctx_pre, plan_payload_pre, pf_pre = _resolve_and_preflight()
         except OSError as art_err:
-            self.safety.write_audit(
+            aud_ex = _safe_block_audit(
                 spec.audit_event,
                 {"phase": "blocked_artifact_unreadable", "op": spec.op, "risk": spec.risk, "error": str(art_err)},
             )
@@ -1039,10 +1047,11 @@ class ExecutionOrchestrator:
                 "error": f"Failed to hash required artifact file/directory (fail-closed): {art_err}",
                 "blocked_by_safety": True,
                 "risk": spec.risk,
+                **aud_ex,
             }
         if not pf_pre.passed:
             extra_blk = extra_block_details(ctx_pre) if extra_block_details else {}
-            self.safety.write_audit(
+            aud_ex = _safe_block_audit(
                 spec.audit_event,
                 {
                     "phase": "blocked_safety",
@@ -1060,6 +1069,7 @@ class ExecutionOrchestrator:
                 "blocked_by_safety": True,
                 "risk": spec.risk,
                 "preflight": pf_pre.to_dict(),
+                **aud_ex,
             }
 
         # Non-consuming pre-validation of confirm_plan_hash before acquiring bus
@@ -1072,7 +1082,7 @@ class ExecutionOrchestrator:
             expected_vin=ctx_pre.vin,
         )
         if not ok_pre:
-            self.safety.write_audit(
+            aud_ex = _safe_block_audit(
                 spec.audit_event,
                 {
                     "phase": "blocked_plan_hash",
@@ -1088,6 +1098,7 @@ class ExecutionOrchestrator:
                 "error": msg_pre,
                 "blocked_by_safety": True,
                 "risk": spec.risk,
+                **aud_ex,
             }
 
         t0 = time.monotonic()
@@ -1105,13 +1116,6 @@ class ExecutionOrchestrator:
                 use_esys_server=spec.use_server if spec.bus_owner == "esys" else None,
                 emergency_abort=spec.emergency_abort,
             ):
-                # Release any idle ENET EDIABAS worker before E-Sys/PSdZ connects so single-client BMW gateways
-                # (e.g. F48/F56 BDC 0x10 on TCP 6801) do not reject PSdZ connections.
-                if spec.bus_owner == "esys" and hasattr(self.ista_net, "release_enet_session"):
-                    try:
-                        self.ista_net.release_enet_session()
-                    except Exception:
-                        pass
                 # External BMW GUI (ISTAGUI / IstaOperation / E-Sys) may hold the same gateway: block live writes
                 # when present, and also when detection itself fails (unknown is never treated as clear).
                 # When using our own managed E-Sys Batch Server (`use_server=True`) or `emergency_abort=True`,
@@ -1152,7 +1156,7 @@ class ExecutionOrchestrator:
                     if ext_state == "present" or (
                         ext_state != "clear" and not getattr(self.cfg.safety, "allow_unknown_external_bus_state", False)
                     ):
-                        self.safety.write_audit(
+                        aud_ex = _safe_block_audit(
                             spec.audit_event,
                             {"phase": "blocked_external_bus", "op": spec.op, "risk": spec.risk, "vin": ctx_pre.vin, "external": ext},
                         )
@@ -1168,13 +1172,14 @@ class ExecutionOrchestrator:
                             "blocked_by_safety": True,
                             "risk": spec.risk,
                             "external_bus": ext,
+                            **aud_ex,
                         }
                 # Verify shared bus_state.json is writable BEFORE starting any live mutating operation so an
                 # emergency unresolved latch can NEVER silently fail to persist across processes!
                 if not spec.emergency_abort:
                     st_ok, st_err = self.arbiter.verify_state_writable()
                     if not st_ok:
-                        self.safety.write_audit(
+                        aud_ex = _safe_block_audit(
                             spec.audit_event,
                             {"phase": "blocked_bus_state_unwritable", "op": spec.op, "risk": spec.risk, "vin": ctx_pre.vin, "error": st_err},
                         )
@@ -1184,6 +1189,7 @@ class ExecutionOrchestrator:
                             "error": f"Refusing live write: shared bus state is not writable ({st_err}).",
                             "blocked_by_safety": True,
                             "risk": spec.risk,
+                            **aud_ex,
                         }
                 # Snapshot ALL single-file & list artifacts into a private immutable staging dir BEFORE hashing & plan-hash verification
                 # so post-verification TOCTOU edits to user paths can NEVER reach live executors!
@@ -1202,7 +1208,7 @@ class ExecutionOrchestrator:
                             snapshot_lists=verified_snap_lists,
                         )
                     except OSError as art_err:
-                        self.safety.write_audit(
+                        aud_ex = _safe_block_audit(
                             spec.audit_event,
                             {"phase": "blocked_artifact_unreadable_in_lease", "op": spec.op, "risk": spec.risk, "vin": ctx_pre.vin, "error": str(art_err)},
                         )
@@ -1212,11 +1218,12 @@ class ExecutionOrchestrator:
                             "error": f"Failed to hash required artifact file/directory (fail-closed): {art_err}",
                             "blocked_by_safety": True,
                             "risk": spec.risk,
+                            **aud_ex,
                         }
                     audit_vin = ctx.vin or ctx_pre.vin
                     if not preflight.passed:
                         extra_blk = extra_block_details(ctx) if extra_block_details else {}
-                        self.safety.write_audit(
+                        aud_ex = _safe_block_audit(
                             spec.audit_event,
                             {
                                 "phase": "blocked_safety_in_lease",
@@ -1234,6 +1241,7 @@ class ExecutionOrchestrator:
                             "blocked_by_safety": True,
                             "risk": spec.risk,
                             "preflight": preflight.to_dict(),
+                            **aud_ex,
                         }
                     ok_h, expected_h, msg_h = self.safety.verify_plan_hash(
                         plan_payload,
@@ -1244,7 +1252,7 @@ class ExecutionOrchestrator:
                         expected_vin=ctx.vin,
                     )
                     if not ok_h:
-                        self.safety.write_audit(
+                        aud_ex = _safe_block_audit(
                             spec.audit_event,
                             {
                                 "phase": "blocked_plan_hash_in_lease",
@@ -1260,6 +1268,7 @@ class ExecutionOrchestrator:
                             "error": msg_h,
                             "blocked_by_safety": True,
                             "risk": spec.risk,
+                            **aud_ex,
                         }
                     consumed_hash = expected_h
                     grant = LiveExecutionGrant(
@@ -1295,6 +1304,20 @@ class ExecutionOrchestrator:
                         )
                     )
                     keep_stage_dir = False
+                    # Release any idle ENET EDIABAS worker right before live E-Sys/PSdZ or TestAutomation connects
+                    # (after preflight/plan_hash succeeded, and never on emergency_abort).
+                    if (
+                        not spec.emergency_abort
+                        and (
+                            spec.bus_owner == "esys"
+                            or (spec.bus_owner == "ista_operation" and "test_automation" in spec.op.lower())
+                        )
+                        and hasattr(self.ista_net, "release_enet_session")
+                    ):
+                        try:
+                            self.ista_net.release_enet_session()
+                        except Exception:
+                            pass
                     try:
                         res = dict(live_fn(ctx, preflight, grant))
                     except UnresolvedExecutionError:
@@ -1461,14 +1484,18 @@ class ExecutionOrchestrator:
                     v_use = str((self.arbiter.last_vehicle() or {}).get("vin") or "").strip().upper()
                 except Exception:
                     v_use = ""
+            raw_ec = res.get("error_code_str") or (
+                res.get("error_code") if isinstance(res.get("error_code"), str) and str(res.get("error_code")).strip() else "ERR_EXECUTION_STATE_UNKNOWN"
+            )
+            raw_err = res.get("error_text") or res.get("error") or f"Read-only scan step '{op_tag}' returned UNKNOWN execution state."
             return self.arbiter.mark_unresolved_operation(
                 operation=op_tag,
                 owner=owner,
                 process_name=proc_name,
                 pid=pid_int,
                 vin=v_use,
-                error_code=str(res.get("error_code") or "ERR_EXECUTION_STATE_UNKNOWN"),
-                reason=str(res.get("error") or f"Read-only scan step '{op_tag}' returned UNKNOWN execution state."),
+                error_code=str(raw_ec),
+                reason=str(raw_err),
             )
 
         return EdiabasScanner(self.ista_net, ista_kb=self.ista_kb, latch_fn=_latch)
@@ -1512,7 +1539,10 @@ class ExecutionOrchestrator:
             vin=vin,
             use_esys_server=use_esys_server,
         ):
-            if owner == "esys" and hasattr(self.ista_net, "release_enet_session"):
+            if (
+                owner == "esys"
+                or (owner == "ista_operation" and "test_automation" in operation.lower())
+            ) and hasattr(self.ista_net, "release_enet_session"):
                 try:
                     self.ista_net.release_enet_session()
                 except Exception:

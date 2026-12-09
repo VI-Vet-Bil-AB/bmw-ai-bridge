@@ -275,27 +275,40 @@ class _CrossProcessBusMutex:
                     pass
                 self._unresolved_ev_handle = None
 
-    def signal_unresolved(self) -> None:
+    def signal_unresolved(self) -> bool:
         """Signals a cross-session OS kernel Manual-Reset Event so editing bus_state.json cannot clear an active unresolved latch."""
         if not (self._is_win and self._kernel32 is not None and self._unresolved_event_name):
-            return
+            return False
         with self._ev_lock:
             if self._unresolved_ev_handle:
-                self._kernel32.SetEvent(self._unresolved_ev_handle)
-                return
+                return bool(self._kernel32.SetEvent(self._unresolved_ev_handle))
             sd = ctypes.c_void_p()
             sa_ptr: Any = None
             if self._unresolved_event_name.startswith("Global\\") and self._advapi32 is not None:
+                user_sid = _get_current_user_sid()
+                eff_sddl = (
+                    f"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{user_sid})(A;;GA;;;OW)(A;;0x00100000;;;AU)"
+                    if user_sid
+                    else _WIN_UNRESOLVED_EVENT_SDDL
+                )
                 if self._advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    _WIN_UNRESOLVED_EVENT_SDDL, _WIN_SDDL_REVISION_1, ctypes.byref(sd), None
+                    eff_sddl, _WIN_SDDL_REVISION_1, ctypes.byref(sd), None
                 ):
                     sa = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), sd.value, 0)
                     sa_ptr = ctypes.byref(sa)
             try:
                 h = self._kernel32.CreateEventW(sa_ptr, True, True, self._unresolved_event_name)
+                if not h and ctypes.get_last_error() == _WIN_ERROR_ACCESS_DENIED:
+                    h = self._kernel32.OpenEventW(
+                        _WIN_EVENT_MODIFY_STATE | _WIN_SYNCHRONIZE_ONLY,
+                        False,
+                        self._unresolved_event_name,
+                    )
                 if h:
-                    self._kernel32.SetEvent(h)
+                    ok_set = bool(self._kernel32.SetEvent(h))
                     self._unresolved_ev_handle = h
+                    return ok_set
+                return False
             finally:
                 if sd.value:
                     self._kernel32.LocalFree(sd)
@@ -686,6 +699,13 @@ def _is_pid_alive(
                 # ERROR_ACCESS_DENIED (5) -> fall back to tasklist below
             else:
                 try:
+                    # Check WaitForSingleObject FIRST so a signaled (exited) process with exit code 259 (STILL_ACTIVE)
+                    # can never masquerade as alive even when expected_creation_time is supplied.
+                    wrc: int | None = None
+                    if has_sync:
+                        wrc = int(k32.WaitForSingleObject(h, 0))
+                        if wrc == 0:
+                            return False
                     code = ctypes.c_uint32(0)
                     if k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value != _STILL_ACTIVE:
                         return False
@@ -695,14 +715,10 @@ def _is_pid_alive(
                             actual_ct = (int(ct.dwHighDateTime) << 32) | int(ct.dwLowDateTime)
                             return actual_ct == int(expected_creation_time)
                         return None
-                    # Alive without expected_creation_time: verify via WaitForSingleObject + image name without spawning tasklist
-                    if has_sync:
-                        wrc = int(k32.WaitForSingleObject(h, 0))
-                        if wrc == 0:
-                            return False
-                        if wrc == _WIN_WAIT_TIMEOUT:
-                            actual_img = _get_process_image_name(pid) or ""
-                            return _image_matches_expected(actual_img, expected_process)
+                    # Alive without expected_creation_time: verify image name without spawning tasklist
+                    if wrc == _WIN_WAIT_TIMEOUT:
+                        actual_img = _get_process_image_name(pid) or ""
+                        return _image_matches_expected(actual_img, expected_process)
                 finally:
                     k32.CloseHandle(h)
         except Exception:  # noqa: BLE001
@@ -982,7 +998,13 @@ class VehicleBusArbiter:
                 "updated_at": time.time(),
                 "pid": os.getpid(),
             }
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            with tmp.open("w", encoding="utf-8") as tf:
+                tf.write(json.dumps(payload, indent=2))
+                tf.flush()
+                try:
+                    os.fsync(tf.fileno())
+                except OSError:
+                    pass
             last_replace_err: OSError | None = None
             for attempt in range(5):
                 try:
@@ -1541,8 +1563,9 @@ class VehicleBusArbiter:
                         ),
                         "unresolved_operation": cur,
                     }
-            elif corrupt_err or os_ev_signaled:
-                # Before clearing a corrupt/tampered state or kernel unresolved latch, ensure NO detached/external/orphaned workers hold the bus
+            if corrupt_err or (os_ev_signaled and not (cur and cur.get("active"))):
+                # Before clearing a corrupt/tampered state (even if stale `cur` also exists) or kernel unresolved latch,
+                # ensure NO detached/external/orphaned/peer workers hold the bus.
                 det_alive, det_pid, det_proc = self._check_known_detached_workers()
                 if det_alive is True:
                     return {
@@ -1896,6 +1919,10 @@ class VehicleBusArbiter:
                 self._last_vehicle["interface"] = interface
             if new_ip:
                 self._last_vehicle["target_ip"] = new_ip
+            elif new_if_fam and prev_if_fam and new_if_fam != prev_if_fam:
+                # Interface family switched on the same VIN without a new target_ip (e.g. ENET -> DCAN or DCAN -> ENET autodetect):
+                # clear the stale previous-interface target_ip so it cannot trigger false ip_mismatch write blocks.
+                self._last_vehicle.pop("target_ip", None)
             if series:
                 self._last_vehicle["series"] = series.strip().upper()
             if mainseries:
