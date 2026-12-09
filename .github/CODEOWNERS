@@ -1,0 +1,11 @@
+# Every change needs review from the repository owner.
+# Safety-critical paths are listed explicitly so they stay owned if the default changes.
+*                                   @kristianlyckebris
+/src/bmw_ai_bridge/safety.py        @kristianlyckebris
+/src/bmw_ai_bridge/arbiter.py       @kristianlyckebris
+/src/bmw_ai_bridge/orchestrator.py  @kristianlyckebris
+/workers/                           @kristianlyckebris
+/.github/                           @kristianlyckebris
+/.mergify.yml                       @kristianlyckebris
+/.coderabbit.yaml                   @kristianlyckebris
+/setup.ps1                          @kristianlyckebris
