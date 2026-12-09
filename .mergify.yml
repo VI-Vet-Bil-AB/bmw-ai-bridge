@@ -4,7 +4,8 @@ merge_protections_settings:
   reporting_method: check-runs
 merge_protections:
   - name: main gates
-    description: Blocks merge while a PR is labelled do-not-merge or has unresolved review threads.
+    # Reports only: merges are blocked by this check once it is required in the main ruleset.
+    description: Fails while a PR is labelled do-not-merge or has unresolved review threads.
     if:
       - base = main
     success_conditions:
