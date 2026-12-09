@@ -1,3 +1,5 @@
 merge_queue:
   skip_intermediate_results: true
   max_parallel_checks: 7
+merge_protections_settings:
+  auto_merge_conditions: true
