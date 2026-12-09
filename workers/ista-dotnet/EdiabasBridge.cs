@@ -271,19 +271,22 @@ namespace BmwIstaBridge
         private void EnsureLoaded()
         {
             if (_hMod != IntPtr.Zero) return;
-            var dllPath = Path.Combine(_ediabasBinDir, "api64.dll");
+            string fullBinDir = Path.GetFullPath(_ediabasBinDir);
+            string fullEcuDir = string.IsNullOrWhiteSpace(_ecuDir) ? _ecuDir : Path.GetFullPath(_ecuDir);
+            var dllPath = Path.Combine(fullBinDir, "api64.dll");
             if (!File.Exists(dllPath))
             {
-                var altPath = Path.Combine(_ediabasBinDir, "Api64.dll");
+                var altPath = Path.Combine(fullBinDir, "Api64.dll");
                 if (File.Exists(altPath)) dllPath = altPath;
                 else throw new FileNotFoundException("EDIABAS api64.dll not found", dllPath);
             }
+            dllPath = Path.GetFullPath(dllPath);
 
-            Environment.SetEnvironmentVariable("EDIABAS_CONFIG_DIR", _ediabasBinDir);
-            Environment.SetEnvironmentVariable("SGCLIB_EDIABAS_ECU_PATH", _ecuDir);
+            Environment.SetEnvironmentVariable("EDIABAS_CONFIG_DIR", fullBinDir);
+            Environment.SetEnvironmentVariable("SGCLIB_EDIABAS_ECU_PATH", fullEcuDir);
             var curPath = Environment.GetEnvironmentVariable("PATH") ?? "";
-            if (curPath.IndexOf(_ediabasBinDir, StringComparison.OrdinalIgnoreCase) < 0)
-                Environment.SetEnvironmentVariable("PATH", _ediabasBinDir + ";" + curPath);
+            if (curPath.IndexOf(fullBinDir, StringComparison.OrdinalIgnoreCase) < 0)
+                Environment.SetEnvironmentVariable("PATH", fullBinDir + ";" + curPath);
 
             IntPtr mod = LoadLibraryEx(dllPath, IntPtr.Zero, LoadWithAlteredSearchPath);
             if (mod == IntPtr.Zero)
@@ -352,17 +355,23 @@ namespace BmwIstaBridge
             cleanHost = cleanHost.Trim();
         }
 
-        private static string NormalizeInterface(string interfaceType)
+        private string DefaultInterface => _isDcanWorker ? "STD:OBD" : "ENET";
+
+        private string NormalizeInterface(string interfaceType)
         {
-            string iface = string.IsNullOrWhiteSpace(interfaceType) ? "ENET" : interfaceType.Trim().ToUpperInvariant();
+            string iface = string.IsNullOrWhiteSpace(interfaceType) ? DefaultInterface : interfaceType.Trim().ToUpperInvariant();
             if (iface == "KDCAN" || iface == "K+DCAN" || iface == "KCAN" || iface == "DCAN" || iface == "OBD" || iface == "SERIAL")
                 return "STD:OBD";
-            if (iface == "ETHERNET")
+            if (iface == "ETHERNET" || iface == "DOIP" || iface == "ENET_LOCAL" || iface == "ENET_DIRECT")
                 return "ENET";
+            if (iface == "ICOM_ENET" || iface == "ICOM_DIRECT" || iface == "ICOM_P")
+                return "ICOM";
+            if (iface == "ICOM_D")
+                return "ICOM_DCAN";
             return iface;
         }
 
-        public Dictionary<string, object> Init(string interfaceType = "ENET", string remoteHost = "")
+        public Dictionary<string, object> Init(string interfaceType = "", string remoteHost = "")
         {
             string iface = NormalizeInterface(interfaceType);
             ParseHostAndPort(remoteHost, out string host, out int explicitPort);
@@ -385,7 +394,8 @@ namespace BmwIstaBridge
                     ["error_code"] = 37,
                     ["ediabas_lib_available"] = ediabasLibExists,
                     ["ediabas_lib_path"] = ediabasLibExists ? ediabasLibPath : "",
-                    ["error_text"] = msg
+                    ["error_text"] = msg,
+                    ["error"] = msg
                 };
             }
 
@@ -399,25 +409,30 @@ namespace BmwIstaBridge
         {
             if (_hasDetachedBusyHandle)
             {
+                const string busyMsg = "Previous EDIABAS handle timed out while still APIBUSY; worker process must be recycled before opening a new EDIABAS session.";
                 return new Dictionary<string, object>
                 {
                     ["ok"] = false,
                     ["interface"] = iface,
-                    ["error_code"] = -1,
+                    ["ediabas_error_code"] = -1,
+                    ["error_code"] = "ERR_EXECUTION_STATE_UNKNOWN",
                     ["execution_state"] = "UNKNOWN",
                     ["error_code_str"] = "ERR_EXECUTION_STATE_UNKNOWN",
                     ["detach_worker"] = true,
-                    ["error_text"] = "Previous EDIABAS handle timed out while still APIBUSY; worker process must be recycled before opening a new EDIABAS session."
+                    ["error_text"] = busyMsg,
+                    ["error"] = busyMsg
                 };
             }
             if (!SupportedInterfaces.Contains(iface))
             {
+                string unsupMsg = $"Unsupported EDIABAS interface '{iface}'. Allowed: ENET, DOIP, STD:OBD, ICOM, ICOM_ENET, ICOM_DIRECT, ICOM_P, ICOM_DCAN, ICOM_D, ICOM_VCPI, ICOM_DOIP, OMITEC.";
                 return new Dictionary<string, object>
                 {
                     ["ok"] = false,
                     ["interface"] = iface,
                     ["error_code"] = -1,
-                    ["error_text"] = $"Unsupported EDIABAS interface '{iface}'. Allowed: ENET, STD:OBD, ICOM, ICOM_ENET, ICOM_DIRECT, ICOM_P, ICOM_DCAN, ICOM_D, ICOM_VCPI, ICOM_DOIP, OMITEC."
+                    ["error_text"] = unsupMsg,
+                    ["error"] = unsupMsg
                 };
             }
 
@@ -429,24 +444,28 @@ namespace BmwIstaBridge
                     var cm = ValidComPortRegex.Match(host);
                     if (!cm.Success || !int.TryParse(cm.Groups[1].Value, out int comNum) || comNum < 1 || comNum > 256)
                     {
+                        string comMsg = $"Invalid COM port for STD:OBD: '{host}' (expected COM1..COM256).";
                         return new Dictionary<string, object>
                         {
                             ["ok"] = false,
                             ["interface"] = iface,
                             ["error_code"] = -1,
-                            ["error_text"] = $"Invalid COM port for STD:OBD: '{host}' (expected COM1..COM256)."
+                            ["error_text"] = comMsg,
+                            ["error"] = comMsg
                         };
                     }
                     host = $"COM{comNum}";
                 }
                 else if (!ValidRemoteHostRegex.IsMatch(host))
                 {
+                    string hostMsg = $"Invalid remote_host '{host}' (illegal characters; must match [A-Za-z0-9._-]).";
                     return new Dictionary<string, object>
                     {
                         ["ok"] = false,
                         ["interface"] = iface,
                         ["error_code"] = -1,
-                        ["error_text"] = $"Invalid remote_host '{host}' (illegal characters; must match [A-Za-z0-9._-])."
+                        ["error_text"] = hostMsg,
+                        ["error"] = hostMsg
                     };
                 }
             }
@@ -482,7 +501,8 @@ namespace BmwIstaBridge
             else if (iface == "ICOM_DCAN" || iface == "ICOM_D")
             {
                 int icomPort = explicitPort > 0 ? explicitPort : 52410;
-                ifh = string.IsNullOrWhiteSpace(host) ? "RPLUS:ICOM_D" : $"RPLUS:ICOM_D:Remotehost={host};Port={icomPort}";
+                // BMW shipped Rplus.ini defines [ICOM_P] and [LAN] (no [ICOM_D] section); ICOM-D uses RPLUS:ICOM_P on port 52410.
+                ifh = string.IsNullOrWhiteSpace(host) ? "RPLUS:ICOM_P" : $"RPLUS:ICOM_P:Remotehost={host};Port={icomPort}";
                 unit = "";
                 app = "";
                 reserved = "";
@@ -512,12 +532,14 @@ namespace BmwIstaBridge
             }
             else
             {
+                string unsup2 = $"Unsupported EDIABAS interface '{iface}'.";
                 return new Dictionary<string, object>
                 {
                     ["ok"] = false,
                     ["interface"] = iface,
                     ["error_code"] = -1,
-                    ["error_text"] = $"Unsupported EDIABAS interface '{iface}'."
+                    ["error_text"] = unsup2,
+                    ["error"] = unsup2
                 };
             }
 
@@ -591,7 +613,8 @@ namespace BmwIstaBridge
                 ["ecu_path_mismatch"] = ecuPathMismatch,
                 ["verified_ecu_path"] = actualEcuPath,
                 ["error_code"] = errCode,
-                ["error_text"] = errText
+                ["error_text"] = errText,
+                ["error"] = _initialized ? "" : errText
             };
         }
 
@@ -625,6 +648,7 @@ namespace BmwIstaBridge
         {
             string rf = (resultFilter ?? "").Trim();
             if (string.IsNullOrEmpty(rf)) return "";
+            if (rf.IndexOf('\0') >= 0) return "";
             bool hasJobStatus = false;
             foreach (var part in rf.Split(';'))
             {
@@ -681,7 +705,7 @@ namespace BmwIstaBridge
 
             bool hasActive = _initialized && _handle != 0 && !string.IsNullOrEmpty(_activeInterface);
             string wantIface = string.IsNullOrWhiteSpace(interfaceType)
-                ? (hasActive ? _activeInterface : "ENET")
+                ? (hasActive ? _activeInterface : DefaultInterface)
                 : NormalizeInterface(interfaceType);
 
             string wantHost;
@@ -712,13 +736,25 @@ namespace BmwIstaBridge
             }
 
             string cleanArgs = args ?? "";
-            if (Encoding.Default.GetByteCount(cleanArgs) > 1023)
+            if (cleanArgs.IndexOf('\0') >= 0)
             {
                 return new Dictionary<string, object>
                 {
                     ["ok"] = false,
                     ["error_code"] = "ERR_INVALID_INPUT",
-                    ["error"] = $"EDIABAS job args exceed APIMAXPARA limit (1023 bytes; got {Encoding.Default.GetByteCount(cleanArgs)} bytes)."
+                    ["error_text"] = "EDIABAS job args must not contain NUL (\\0) characters.",
+                    ["error"] = "EDIABAS job args must not contain NUL (\\0) characters."
+                };
+            }
+            if (Encoding.Default.GetByteCount(cleanArgs) > 1023)
+            {
+                string lenErr = $"EDIABAS job args exceed APIMAXPARA limit (1023 bytes; got {Encoding.Default.GetByteCount(cleanArgs)} bytes).";
+                return new Dictionary<string, object>
+                {
+                    ["ok"] = false,
+                    ["error_code"] = "ERR_INVALID_INPUT",
+                    ["error_text"] = lenErr,
+                    ["error"] = lenErr
                 };
             }
             string effectiveFilter = EnsureJobStatusInResultFilter(resultFilter);
@@ -793,17 +829,25 @@ namespace BmwIstaBridge
                     ["timeout_ms"] = effectiveTimeout,
                     ["error_code"] = errCode,
                     ["error_text"] = errText,
+                    ["error"] = errText,
                     ["elapsed_ms"] = sw.ElapsedMilliseconds
                 };
                 if ((timedOut && isMutatingJob) || handleDetachedBusy)
                 {
                     errResp["execution_state"] = "UNKNOWN";
+                    errResp["ediabas_error_code"] = errCode;
+                    errResp["error_code"] = "ERR_EXECUTION_STATE_UNKNOWN";
                     errResp["error_code_str"] = "ERR_EXECUTION_STATE_UNKNOWN";
                     errResp["process_left_running"] = handleDetachedBusy;
                     if (handleDetachedBusy)
                         errResp["detach_worker"] = true;
                     errResp["pid"] = Process.GetCurrentProcess().Id;
                     errResp["process_name"] = "BmwIstaBridge.exe";
+                }
+                else if (timedOut)
+                {
+                    // apiBreak() cancelled this strictly read-only job cleanly (postState != APIBUSY)
+                    errResp["process_left_running"] = false;
                 }
                 return errResp;
             }
@@ -1032,7 +1076,9 @@ namespace BmwIstaBridge
                 response["completed_after_timeout"] = true;
             if (!ecuOk)
             {
-                response["error_text"] = $"ECU JOB_STATUS error: {jobStatus}";
+                string ecuErr = $"ECU JOB_STATUS error: {jobStatus}";
+                response["error_text"] = ecuErr;
+                response["error"] = ecuErr;
             }
             return response;
         }

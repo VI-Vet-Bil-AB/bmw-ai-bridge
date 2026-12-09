@@ -17,9 +17,40 @@ OPTIONAL_MUTUALLY_EXCLUSIVE_GROUPS: frozenset[str] = frozenset({
     "g_motor2", "d_motor2", "g_sme", "g_eme", "g_eme2", "g_mrsme", "g_ccu", "g_kle",
     "g_egs", "d_egs", "g_lmv", "g_frm", "g_pdc", "g_pma", "g_icmql", "g_sas",
     "g_hkfm", "g_fas", "g_kafas", "g_trsvc", "g_iccam", "g_amp", "g_asd",
-    "g_tcb", "g_atm", "g_fzd", "g_smfa", "g_smbf", "g_vdp", "g_edc", "g_hkl",
-    "d_lmv", "d_pdc", "d_frm", "d_amp", "d_tcb", "d_fzd", "d_smfa", "d_smbf",
+    "g_tcb", "g_atm", "g_ecall", "g_lhm_l", "g_lhm_r",
+    "g_fzd", "g_smfa", "g_smbf", "g_vdp", "g_edc", "g_hkl",
+    "d_zgm", "d_mmi", "d_lmv", "d_pdc", "d_frm", "d_amp", "d_tcb", "d_fzd", "d_smfa", "d_smbf",
+    "g_mrzgw", "g_mrobc", "g_mresa", "g_mrdwa", "g_mrrdc", "g_mrtpm", "g_mrsaf", "g_mrslz", "g_mrbca", "g_mrbco",
 })
+
+_FS_LESEN_META_KEYS: frozenset[str] = frozenset({
+    "JOB_STATUS", "VARIANTE", "ECU_SGBD", "SAETZE", "SET", "F_VERSION", "_REQUEST", "_RESPONSE",
+})
+
+
+def is_zero_fault_placeholder(val: Any) -> bool:
+    """True when an FS_LESEN field value is a pure zero placeholder (0, 0x00, '00 00 00')."""
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return float(val) == 0.0
+    sv = re.sub(r"\s+", "", str(val).strip().lower())
+    if sv.startswith("0x"):
+        sv = sv[2:]
+    return bool(sv) and set(sv) == {"0"}
+
+
+def extract_unparsed_fault_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Returns non-metadata, non-zero fault-like keys on an FS_LESEN row where parse_dtc_hex returned empty."""
+    row_u = {str(k).upper(): v for k, v in row.items()}
+    return {
+        k: v
+        for k, v in row_u.items()
+        if k not in _FS_LESEN_META_KEYS
+        and v not in (None, "")
+        and (k.startswith("F_") or "ORT" in k or "DTC" in k or "FAULT" in k or "FEHLER" in k)
+        and not is_zero_fault_placeholder(v)
+    }
 
 
 def is_ecu_transport_error(res: Any) -> bool:
@@ -384,9 +415,41 @@ class EdiabasScanner:
                     m_adr = re.fullmatch(r"(?:0x)?([0-9a-f]{1,4})", s_adr)
                     ecu_addr_raw = f"0x{int(m_adr.group(1), 16):02x}" if m_adr else s_adr
                 ecu_id_key: tuple[str, str] | None = (real_prg, ecu_addr_raw) if (real_prg and ecu_addr_raw) else None
-                raw_ident_vin = str(extract_first_value(ident_res, ("FGNR", "FG_NR", "VIN", "FAHRGESTELL", "AIF_FG_NR")) or "").strip().upper()
-                if len(raw_ident_vin) == 18:
-                    raw_ident_vin = raw_ident_vin[:17]
+                raw_ident_vin = ""
+                for _vk in (
+                    "AIF_FG_NR_LANG",
+                    "CPS_VIN17",
+                    "FGNUMMER",
+                    "STAT_FGNR17_WERT",
+                    "FGNR17",
+                    "VIN17",
+                    "FAHRGESTELLNUMMER_LANG",
+                    "FAHRGESTELLNUMMER",
+                    "FGNR",
+                    "FG_NR",
+                    "VIN",
+                    "FAHRGESTELL",
+                    "CPS_VIN7",
+                    "AIF_FG_NR",
+                    "ID_FGN",
+                ):
+                    _cand_v = str(extract_first_value(ident_res, (_vk,)) or "").strip().upper()
+                    if not _cand_v or len(set(_cand_v)) <= 1:
+                        continue
+                    if len(_cand_v) == 18 and re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", _cand_v[:17]) and len(set(_cand_v[:17])) > 1:
+                        _cand_v = _cand_v[:17]
+                    # Strip 10-char placeholder padding around 7-char BMW short VINs (e.g. '00000000005E12345')
+                    if len(_cand_v) == 17 and set(_cand_v[:10]) <= set("0FXYZ"):
+                        _tail7 = _cand_v[10:]
+                        if re.fullmatch(r"[A-HJ-NPR-Z0-9]{7}", _tail7) and len(set(_tail7)) > 1:
+                            if not raw_ident_vin:
+                                raw_ident_vin = _tail7
+                            continue
+                    if len(_cand_v) == 17 and re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", _cand_v) and len(set(_cand_v)) > 1:
+                        raw_ident_vin = _cand_v
+                        break
+                    if len(_cand_v) == 7 and re.fullmatch(r"[A-HJ-NPR-Z0-9]{7}", _cand_v) and not raw_ident_vin:
+                        raw_ident_vin = _cand_v
                 # Deduplicate alias targets ONLY when an earlier alias already completed cleanly for the exact same physical ECU (#483, #484)
                 # Still forward any newly observed or conflicting IDENT VIN to on_ident_hook so VIN mismatch checks never miss it (#497 [P1]).
                 if ecu_id_key is not None and ecu_id_key in seen_ecu_identities:
@@ -562,31 +625,8 @@ class EdiabasScanner:
                 code_hex = parse_dtc_hex(row)
                 if not code_hex:
                     # Preserve unrecognized/malformed stored fault rows instead of silently dropping them!
-                    # Only skip pure status/header-only rows that carry no fault fields at all.
-                    non_meta_keys = {
-                        k: v
-                        for k, v in row_u.items()
-                        if k not in ("JOB_STATUS", "VARIANTE", "ECU_SGBD", "SAETZE", "SET", "F_VERSION", "_REQUEST", "_RESPONSE")
-                        and v not in (None, "")
-                    }
-
-                    def _is_zero_code_val(val: Any) -> bool:
-                        if isinstance(val, bool):
-                            return False
-                        if isinstance(val, (int, float)):
-                            return float(val) == 0.0
-                        sv = re.sub(r"\s+", "", str(val).strip().lower())
-                        if sv.startswith("0x"):
-                            sv = sv[2:]
-                        return bool(sv) and set(sv) == {"0"}
-
-                    # Ignore pure zero-placeholder fault code rows (e.g. F_ORT_NR=0 with no fault text) (#504)
-                    meaningful_fault_keys = {
-                        k: v
-                        for k, v in non_meta_keys.items()
-                        if (k.startswith("F_") or "ORT" in k or "DTC" in k or "FAULT" in k or "FEHLER" in k)
-                        and not _is_zero_code_val(v)
-                    }
+                    # Only skip pure status/header-only rows (e.g. F_VERSION, _REQUEST/_RESPONSE, zero placeholders) (#504).
+                    meaningful_fault_keys = extract_unparsed_fault_fields(row)
                     if not meaningful_fault_keys:
                         continue
                     unparsed_entry: dict[str, Any] = {
@@ -751,6 +791,50 @@ class EdiabasScanner:
                     extra=hook_extra,
                 )
             )
+
+        # On pure BEVs (no ICE engine, e.g. i3/i4/iX/iX1/CE 04), g_motor/g_mrmot cleanly returns IFH-0009 while HV ECUs respond.
+        has_ev_drive = any(
+            e.responding and e.group.strip().lower() in ("g_eme", "g_eme2", "g_sme", "g_mrsme")
+            for e in ecus
+        )
+        if has_ev_drive:
+            for e in ecus:
+                if (
+                    not e.responding
+                    and e.group.strip().lower() in ("g_motor", "g_mrmot")
+                    and is_ecu_not_fitted_response(e.ident)
+                ):
+                    skipped_optional_unfitted_count += 1
+
+        # SP21/SP25 vs F/G gateway mutual exclusivity:
+        # - On F/G with FEM/BDC/CAS4 (0x40), g_cas responds and unfitted g_zgw cleanly returns IFH-0009.
+        # - On SP21/SP25 with BCP_SP21 (0x10), g_zgw responds as bcp*/ipb* and unfitted g_cas cleanly returns IFH-0009.
+        has_g_cas = any(e.responding and e.group.strip().lower() == "g_cas" for e in ecus)
+        has_sp21_bcp_gw = any(
+            e.responding
+            and e.group.strip().lower() == "g_zgw"
+            and (e.sgbd or "").strip().lower().startswith(("bcp", "ipb"))
+            for e in ecus
+        )
+        if has_g_cas:
+            for e in ecus:
+                if not e.responding and e.group.strip().lower() == "g_zgw" and is_ecu_not_fitted_response(e.ident):
+                    skipped_optional_unfitted_count += 1
+        if has_sp21_bcp_gw:
+            for e in ecus:
+                if not e.responding and e.group.strip().lower() == "g_cas" and is_ecu_not_fitted_response(e.ident):
+                    skipped_optional_unfitted_count += 1
+
+        # Pre-CAS DS2 E-series (E36/E38/E39/E46/E52/E53/E83/E85/E86) & R50/R52/R53 have no d_cas:
+        # when d_motor plus another core E-series ECU responds cleanly, treat unfitted IFH-0009 d_cas as optional.
+        has_eseries_core_no_cas = (
+            any(e.responding and e.group.strip().lower() == "d_motor" for e in ecus)
+            and any(e.responding and e.group.strip().lower() in ("d_kombi", "d_dsc", "d_airbag", "d_klima") for e in ecus)
+        )
+        if has_eseries_core_no_cas:
+            for e in ecus:
+                if not e.responding and e.group.strip().lower() == "d_cas" and is_ecu_not_fitted_response(e.ident):
+                    skipped_optional_unfitted_count += 1
 
         raw_probed = max(0, len(targets) - skipped_alias_count)
         min_needed_for_optional_skip = min(2, raw_probed) if raw_probed > 0 else 1

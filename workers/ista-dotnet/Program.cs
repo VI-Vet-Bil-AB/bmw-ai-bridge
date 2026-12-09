@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace BmwIstaBridge
 {
@@ -30,7 +31,85 @@ namespace BmwIstaBridge
         private static extern IntPtr GetStdHandle(int nStdHandle);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DuplicateHandle(
+            IntPtr hSourceProcessHandle,
+            IntPtr hSourceHandle,
+            IntPtr hTargetProcessHandle,
+            out IntPtr lpTargetHandle,
+            uint dwDesiredAccess,
+            bool bInheritHandle,
+            uint dwOptions);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("ucrtbase.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_dup2")]
+        private static extern int UcrtDup2(int fd1, int fd2);
+
+        [DllImport("msvcrt.dll", CallingConvention = CallingConvention.Cdecl, EntryPoint = "_dup2")]
+        private static extern int MsvcrtDup2(int fd1, int fd2);
+
+        private static TextWriter CreateIsolatedProtoOut()
+        {
+            const int STD_OUTPUT_HANDLE = -11;
+            const int STD_ERROR_HANDLE = -12;
+            const uint DUPLICATE_SAME_ACCESS = 0x00000002u;
+            IntPtr dupOut = IntPtr.Zero;
+            SafeFileHandle sfh = null;
+            FileStream fs = null;
+            try
+            {
+                IntPtr curOut = GetStdHandle(STD_OUTPUT_HANDLE);
+                IntPtr curErr = GetStdHandle(STD_ERROR_HANDLE);
+                IntPtr invalid = new IntPtr(-1);
+                if (curOut != IntPtr.Zero && curOut != invalid &&
+                    DuplicateHandle(GetCurrentProcess(), curOut, GetCurrentProcess(), out dupOut, 0u, false, DUPLICATE_SAME_ACCESS) &&
+                    dupOut != IntPtr.Zero && dupOut != invalid)
+                {
+                    // Construct SafeFileHandle/FileStream/StreamWriter BEFORE mutating stdout handles or Console.Out,
+                    // so any failure leaves Console.Out intact for the fallback path.
+                    sfh = new SafeFileHandle(dupOut, ownsHandle: true);
+                    dupOut = IntPtr.Zero;
+                    fs = new FileStream(sfh, FileAccess.Write);
+                    var writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+                    {
+                        AutoFlush = true
+                    };
+                    if (curErr != IntPtr.Zero && curErr != invalid && curOut != curErr)
+                    {
+                        SetStdHandle(STD_OUTPUT_HANDLE, curErr);
+                        try { UcrtDup2(2, 1); } catch { }
+                        try { MsvcrtDup2(2, 1); } catch { }
+                    }
+                    Console.SetOut(Console.Error);
+                    return writer;
+                }
+            }
+            catch
+            {
+                try { fs?.Dispose(); } catch { }
+                if (fs == null)
+                {
+                    try { sfh?.Dispose(); } catch { }
+                }
+                if (dupOut != IntPtr.Zero && dupOut != new IntPtr(-1))
+                {
+                    try { CloseHandle(dupOut); } catch { }
+                }
+            }
+            TextWriter fallback = Console.Out;
+            Console.SetOut(Console.Error);
+            return fallback;
+        }
 
         private static void DisableStdHandleInheritance()
         {
@@ -56,9 +135,8 @@ namespace BmwIstaBridge
             try { Console.InputEncoding = Encoding.UTF8; } catch (IOException) { } catch (ArgumentException) { }
             try { Console.OutputEncoding = Encoding.UTF8; } catch (IOException) { } catch (ArgumentException) { }
 
-            // Isolate NDJSON protocol stdout from any accidental Console.WriteLine emitted by ISTA/third-party DLLs
-            TextWriter protoOut = Console.Out;
-            Console.SetOut(Console.Error);
+            // Isolate NDJSON protocol stdout from both managed Console.WriteLine AND native DLL writes to STD_OUTPUT_HANDLE
+            TextWriter protoOut = CreateIsolatedProtoOut();
 
             bool allowDirectWrites = false;
             bool isDcanWorker = false;
@@ -137,8 +215,13 @@ namespace BmwIstaBridge
 
             var path = Environment.GetEnvironmentVariable("PATH") ?? "";
             var x64Dir = Path.Combine(_istaBinDir, "x64");
+            var pathAdditions = new List<string>();
             if (path.IndexOf(_istaBinDir, StringComparison.OrdinalIgnoreCase) < 0)
-                Environment.SetEnvironmentVariable("PATH", _istaBinDir + ";" + x64Dir + ";" + path);
+                pathAdditions.Add(_istaBinDir);
+            if (path.IndexOf(x64Dir, StringComparison.OrdinalIgnoreCase) < 0)
+                pathAdditions.Add(x64Dir);
+            if (pathAdditions.Count > 0)
+                Environment.SetEnvironmentVariable("PATH", string.Join(";", pathAdditions) + ";" + path);
 
             var ser = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
 
@@ -240,7 +323,7 @@ namespace BmwIstaBridge
                                 break;
                             case "ediabas_init":
                                 res = ediabas.Init(
-                                    GetStr(p, "interface", "ENET"),
+                                    GetStr(p, "interface"),
                                     GetStr(p, "remote_host"));
                                 break;
                             case "ediabas_job":
