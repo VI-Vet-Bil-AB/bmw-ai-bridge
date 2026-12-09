@@ -29,7 +29,7 @@ python -m pytest -q tests/test_invariant_matrix.py
 - Every write tool defaults to `dry_run=True` and returns a single-use `plan_hash` bound to the target VIN and artifact SHA-256. Execution requires that exact `plan_hash`.
 - An agent never confirms a plan, sets a confirmation flag or supplies a `plan_hash` on its own. A human confirms each write plan explicitly.
 - `SafetyGate` checks live battery voltage, engine off (`RPM == 0`) and vehicle stationary before any write. Do not bypass, mock away or loosen these checks in production code.
-- The DME/DDE lock (`0x12`/`0x13`) stays on by default. Never change the default and never unlock it in code, tests or examples on behalf of a user.
+- The DME/DDE lock (`0x12`/`0x13`) stays on by default. Users can opt out themselves (`[safety] protect_dme = false` in `config/bridge.toml`, or `allow_dme_flash=True` per call). Never change the default, and an agent never sets either opt-out on its own; only a human may, for a specific plan.
 - A recent, verified Golden Backup for the exact VIN is required before mutating operations.
 - The web UI is Zero-Write: it must not gain any endpoint that writes to a vehicle.
 - A new write path ships with a matching invariant in `tests/test_invariant_matrix.py` in the same pull request.

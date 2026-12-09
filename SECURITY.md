@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report security issues privately through [GitHub private vulnerability reporting](../../security/advisories/new). Do not open a public issue.
+Report security issues privately through [GitHub private vulnerability reporting](../../security/advisories/new) when it is enabled for this repository. If that link is unavailable, open a public issue titled "Security contact request" with no details, and a maintainer will give you a private channel. Never put vulnerability details in a public issue.
 
 Please include:
 
