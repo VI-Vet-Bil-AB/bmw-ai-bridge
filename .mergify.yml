@@ -1,14 +1,12 @@
-merge_queue:
-  skip_intermediate_results: true
-  max_parallel_checks: 7
-conflict_resolvers:
-  - auto: true
+# Fail-closed: no auto-merge, no queue, no automatic PR updates, no automatic
+# conflict resolution. Merging is always an explicit human action.
 merge_protections_settings:
-  auto_merge_conditions: true
-pull_request_rules:
-  - name: Keep PRs up to date
-    conditions:
-      - -draft
-      - "#commits-behind >= 1"
-    actions:
-      update: null
+  reporting_method: check-runs
+merge_protections:
+  - name: main gates
+    description: Blocks merge while a PR is labelled do-not-merge or has unresolved review threads.
+    if:
+      - base = main
+    success_conditions:
+      - -label = do-not-merge
+      - "#review-threads-unresolved = 0"
