@@ -36,14 +36,14 @@ reviews:
 
     Rules:
     - Plain English, no marketing language, no emojis.
-    - Never quote VINs, registration numbers, FA/SVT/NCD contents, FSC codes, keys or log excerpts from real vehicles, even if present in the diff; instead, add a line "⚠️ Possible sensitive data in diff" naming the file.
+    - Never quote VINs, registration numbers, FA/SVT/NCD contents, FSC codes, keys or log excerpts from real vehicles, even if present in the diff; instead, add a line "WARNING: possible sensitive data in diff" naming the file.
     - Do not add a per-author line count table.
     - Keep the whole summary under 200 words, excluding the sensitive-data warning.
 
   auto_title_instructions: |
     Generate the PR title in Conventional Commits format: <type>(<scope>): <summary>
     - type: one of feat, fix, refactor, perf, test, docs, build, ci, chore, revert. Use "fix" only for corrections of existing behavior.
-    - scope: the main area changed, chosen from: safety, arbiter, orchestrator, workers, ista, esys, clients, mcp, ui, cli, config, setup, data, cheatsheets, tests, docs, ci, deps, upstream. Omit the scope if the change spans more than two areas.
+    - scope: the main area changed, chosen from: safety, arbiter, orchestrator, workers, ista, esys, clients, mcp, ui, cli, config, setup, data, cheatsheets, tests, docs, ci, coderabbit, deps, upstream. Omit the scope if the change spans more than two areas.
     - Append "!" after the scope for breaking changes to MCP tool schemas, CLI, configuration or APIs.
     - summary: imperative mood, lowercase start, no trailing period, max 72 characters for the whole title.
     - If the PR touches any ECU write path or the safety layer (safety, arbiter, orchestrator, WorkerSafetyGuard, allowlists, confirmation logic), the scope must be "safety" or the specific write-path area, never hidden under chore, docs or refactor.
@@ -54,7 +54,7 @@ reviews:
   auto_apply_labels: true
   labeling_instructions:
     - label: "risk:critical"
-      instructions: "Changes safety.py, arbiter.py, orchestrator.py, WorkerSafetyGuard.cs, allowlists, confirmation logic, or adds/changes any ECU write path."
+      instructions: "Changes safety.py, arbiter.py, orchestrator.py, WorkerSafetyGuard.cs, safety checks in workers/esys-java/**, allowlists, confirmation logic, or adds/changes any ECU write path."
     - label: "risk:high"
       instructions: "Changes workers, clients, MCP tool surface, UI backend, setup.ps1 or default configuration, without touching the safety layer itself."
     - label: "risk:medium"
@@ -67,13 +67,15 @@ reviews:
       instructions: "The diff appears to contain a real VIN, registration number, vehicle export, FSC code, key, token, internal hostname or BMW-proprietary file content."
     - label: "upstream-sync"
       instructions: "The PR merges changes from the upstream PolcioHubi/bmw-ai-bridge repository."
-    - label: "automerge"
-      instructions: "Never apply this label. It is reserved for the repository owner and may trigger automated merging."
   mutually_exclusive_groups:
     risk: ["risk:critical", "risk:high", "risk:medium", "risk:low"]
 
   path_filters:
-    - "!data/opencafdmap/**"
+    # Keep data/opencafdmap/LICENSE reviewable; skip only the bulk data.
+    - "!data/opencafdmap/data/**"
+    - "!data/opencafdmap/definitions/**"
+    - "!data/opencafdmap/names/**"
+    - "!data/opencafdmap/untrimmed/**"
     - "!docs/screenshots/**"
     - "!**/bin/**"
     - "!**/obj/**"
@@ -142,7 +144,7 @@ reviews:
     - path: ".coderabbit.yaml"
       instructions: >-
         Flag any change that enables auto approvals, enables chat for non-org members, removes a safety path
-        instruction, or weakens the automerge labeling rule.
+        instruction, or adds a labeling rule for the automerge label.
 
   auto_review:
     enabled: true
@@ -173,7 +175,7 @@ reviews:
   post_merge_actions:
     - name: "Safety layer change record"
       prompt: |
-        Run only if the merged PR changed any of: src/bmw_ai_bridge/safety.py, arbiter.py, orchestrator.py, workers/ista-dotnet/WorkerSafetyGuard.cs, workers/esys-java/**, allowlists, confirmation logic, or any ECU write path (coding, FDL, VO/FA, TAL/flash, FSC, mutating routines, DTC clearing). Otherwise do nothing and post nothing.
+        Run only if the merged PR changed any of: src/bmw_ai_bridge/safety.py, src/bmw_ai_bridge/arbiter.py, src/bmw_ai_bridge/orchestrator.py, workers/ista-dotnet/WorkerSafetyGuard.cs, workers/esys-java/**, allowlists, confirmation logic, or any ECU write path (coding, FDL, VO/FA, TAL/flash, FSC, mutating routines, DTC clearing). Otherwise do nothing and post nothing.
 
         If it did, post one comment on the merged PR titled "Safety layer change record" containing:
         1. Merge commit SHA.
