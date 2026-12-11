@@ -60,34 +60,35 @@
     return { rpm: 0, speed: 0, boost: null, oil: null, minVolt: null, zero100: null };
   }
 
-  function L(pl, en) {
+  function L(pl, en, sv) {
+    if (state.lang === "sv") return sv ?? en;
     return state.lang === "en" ? en : pl;
   }
 
   function localizeNarration(plText, toolName) {
-    if (state.lang !== "en") return cleanUiCopy(plText || "");
+    if (state.lang !== "en" && state.lang !== "sv") return cleanUiCopy(plText || "");
     const raw = cleanUiCopy(plText || "");
     const map = [
-      ["Obliczanie różnic planu kodowania (VO/FA vs aktualne NCD)", "Computing coding plan diff (VO/FA vs current NCD)"],
-      ["Dekodowanie i przeszukiwanie CAFD przez OpenCAFDMap", "Decoding & searching CAFD via OpenCAFDMap"],
-      ["Analiza bazy PSdZ KIS / I-Level / SWE", "Inspecting PSdZ KIS / I-Level / SWE database"],
-      ["Analiza offline plików E-Sys.", "Offline E-Sys file analysis."],
-      ["Rozwiązywanie skróconych nazw ('.') i mapowanie opcji FDL offline.", "Resolving trimmed names ('.') and mapping FDL options offline."],
-      ["Gotowy. Oczekiwanie na polecenie MCP.", "Ready. Waiting for MCP command."],
-      ["Nasłuch strumienia MCP w trybie pasywnym.", "Passive MCP event stream monitor."],
+      ["Obliczanie różnic planu kodowania (VO/FA vs aktualne NCD)", "Computing coding plan diff (VO/FA vs current NCD)", "Beräknar skillnader i kodningsplanen (VO/FA mot aktuella NCD)"],
+      ["Dekodowanie i przeszukiwanie CAFD przez OpenCAFDMap", "Decoding & searching CAFD via OpenCAFDMap", "Avkodar och söker i CAFD via OpenCAFDMap"],
+      ["Analiza bazy PSdZ KIS / I-Level / SWE", "Inspecting PSdZ KIS / I-Level / SWE database", "Granskar PSdZ-databasen KIS / I-Level / SWE"],
+      ["Analiza offline plików E-Sys.", "Offline E-Sys file analysis.", "Offlineanalys av E-Sys-filer."],
+      ["Rozwiązywanie skróconych nazw ('.') i mapowanie opcji FDL offline.", "Resolving trimmed names ('.') and mapping FDL options offline.", "Löser upp förkortade namn ('.') och mappar FDL-alternativ offline."],
+      ["Gotowy. Oczekiwanie na polecenie MCP.", "Ready. Waiting for MCP command.", "Redo. Väntar på MCP-kommando."],
+      ["Nasłuch strumienia MCP w trybie pasywnym.", "Passive MCP event stream monitor.", "Passiv avlyssning av MCP-händelseströmmen."],
     ];
     let out = raw;
-    for (const [p, e] of map) {
-      if (out.includes(p)) out = out.replace(p, e);
+    for (const [p, e, s] of map) {
+      if (out.includes(p)) out = out.replace(p, L(p, e, s));
     }
     if (out === raw && /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(out) && toolName) {
-      return `MCP tool: ${toolName}`;
+      return state.lang === "sv" ? `MCP-verktyg: ${toolName}` : `MCP tool: ${toolName}`;
     }
     return out;
   }
 
   function renderPeaks() {
-    const na = L("brak", "N/A");
+    const na = L("brak", "N/A", "–");
     $("#pk-rpm").textContent = `${Math.round(state.peaks.rpm)} rpm`;
     $("#pk-speed").textContent = `${Math.round(state.peaks.speed)} km/h`;
     $("#pk-boost").textContent = state.peaks.boost != null ? `${state.peaks.boost.toFixed(2)} bar` : na;
@@ -255,9 +256,9 @@
     const scfg = st.safety_config || {};
 
     // Top instrument bar
-    const na = L("brak", "N/A");
+    const na = L("brak", "N/A", "–");
     const vin = vctx.vin || ai.vin || "";
-    $("#top-vin").textContent = vin || L("Brak sesji", "No session");
+    $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
     if (state.telemetryMode === "live" && state.lastLiveVin && vin && vin !== state.lastLiveVin) {
       resetTelemetryBuffer("live", true);
     }
@@ -275,19 +276,19 @@
     sp.classList.remove("state-ok", "state-warn", "state-danger");
     if (shState === "CLEAR") {
       sp.classList.add("state-ok");
-      $("#shield-text").textContent = L("Magistrala wolna", "Bus free");
+      $("#shield-text").textContent = L("Magistrala wolna", "Bus free", "Bussen ledig");
     } else if (shState === "UNRESOLVED_LATCH") {
       sp.classList.add("state-danger");
-      $("#shield-text").textContent = L("Blokada UNKNOWN", "UNKNOWN Latch");
+      $("#shield-text").textContent = L("Blokada UNKNOWN", "UNKNOWN Latch", "Spärr UNKNOWN");
     } else {
       sp.classList.add("state-warn");
       const rem = shield.cooldown_remaining_s ? ` (${shield.cooldown_remaining_s} s)` : "";
       const labels = {
-        AI_ACTIVE: L("AI aktywne", "AI active"),
-        AI_COOLDOWN: L("Wyciszanie po AI", "AI cooldown"),
-        PLAN_PENDING: L("Aktywny plan_hash", "Pending plan_hash"),
-        BUS_LOCKED: L("Magistrala zajęta", "Bus locked"),
-        EXTERNAL_BMW_TOOL: L("Zewnętrzne narzędzie BMW", "External BMW tool"),
+        AI_ACTIVE: L("AI aktywne", "AI active", "AI aktiv"),
+        AI_COOLDOWN: L("Wyciszanie po AI", "AI cooldown", "Paus efter AI"),
+        PLAN_PENDING: L("Aktywny plan_hash", "Pending plan_hash", "Väntande plan_hash"),
+        BUS_LOCKED: L("Magistrala zajęta", "Bus locked", "Bussen låst"),
+        EXTERNAL_BMW_TOOL: L("Zewnętrzne narzędzie BMW", "External BMW tool", "Externt BMW-verktyg"),
       };
       $("#shield-text").textContent = `${labels[shState] || shState}${rem}`;
     }
@@ -296,7 +297,7 @@
     // AI-Priority Yield banner
     if (state.pollingActive && !shield.live_polling_allowed) {
       state.pollingYielded = true;
-      $("#yield-banner-text").textContent = L(shield.reason_pl || "Odczyt live wstrzymany. AI przejęło magistralę.", "Live read paused. AI acquired the vehicle bus.");
+      $("#yield-banner-text").textContent = L(shield.reason_pl || "Odczyt live wstrzymany. AI przejęło magistralę.", "Live read paused. AI acquired the vehicle bus.", "Live-läsning pausad. AI har tagit över fordonsbussen.");
       $("#yield-banner").classList.remove("hidden");
     } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {
       state.pollingYielded = false;
@@ -312,20 +313,20 @@
     $("#ai-phase").textContent = ai.current_phase || "IDLE";
     $("#ai-narration").textContent = localizeNarration(ai.narration_pl || "Gotowy. Oczekiwanie na polecenie MCP.", ai.current_tool);
     $("#ai-detail").textContent = localizeNarration(ai.detail_pl || "Nasłuch strumienia MCP w trybie pasywnym.", "");
-    $("#ai-tool").textContent = ai.current_tool || L("brak narzędzia", "no tool");
+    $("#ai-tool").textContent = ai.current_tool || L("brak narzędzia", "no tool", "inget verktyg");
     const badge = $("#ai-badge");
-    badge.textContent = ai.badge || L("Czuwanie", "Standby");
+    badge.textContent = ai.badge || L("Czuwanie", "Standby", "Viloläge");
     badge.className = `tag tag-${ai.severity || "info"}`;
     const callsN = ai.tool_call_count || 0;
-    $("#ai-call-count").textContent = L(`${callsN} wywołań`, `${callsN} calls`);
+    $("#ai-call-count").textContent = L(`${callsN} wywołań`, `${callsN} calls`, `${callsN} anrop`);
 
     const dmes = (scfg.protected_dme_addresses || ["0x12", "0x13"]).join(" / ");
     const dmeLockEl = $("#hero-dme-lock");
     if (scfg.dme_protection_enabled) {
-      dmeLockEl.textContent = L(`DME ${dmes} chronione`, `DME ${dmes} protected`);
+      dmeLockEl.textContent = L(`DME ${dmes} chronione`, `DME ${dmes} protected`, `DME ${dmes} skyddade`);
       dmeLockEl.className = "tag tag-danger mono";
     } else {
-      dmeLockEl.textContent = L("DME: pełny dostęp (odblokowane)", "DME: full access (unlocked)");
+      dmeLockEl.textContent = L("DME: pełny dostęp (odblokowane)", "DME: full access (unlocked)", "DME: full åtkomst (upplåst)");
       dmeLockEl.className = "tag tag-ok mono";
     }
 
@@ -432,10 +433,10 @@
     const el = $("#mcp-timeline");
     const visible = events.slice(0, 50);
     $("#timeline-count").textContent = events.length > 50
-      ? L(`50 z ${events.length} zdarzeń`, `50 of ${events.length} events`)
-      : L(`${events.length} zdarzeń`, `${events.length} events`);
+      ? L(`50 z ${events.length} zdarzeń`, `50 of ${events.length} events`, `50 av ${events.length} händelser`)
+      : L(`${events.length} zdarzeń`, `${events.length} events`, `${events.length} händelser`);
     if (!events.length) {
-      el.innerHTML = `<div class="empty-box"><p>${esc(L("Brak zarejestrowanych wywołań w tej sesji. Uruchom narzędzie MCP w czacie, aby zobaczyć jego przebieg i czas wykonania.", "No recorded tool calls in this session yet. Invoke an MCP tool in chat to watch its progress and latency."))}</p></div>`;
+      el.innerHTML = `<div class="empty-box"><p>${esc(L("Brak zarejestrowanych wywołań w tej sesji. Uruchom narzędzie MCP w czacie, aby zobaczyć jego przebieg i czas wykonania.", "No recorded tool calls in this session yet. Invoke an MCP tool in chat to watch its progress and latency.", "Inga registrerade verktygsanrop i den här sessionen ännu. Anropa ett MCP-verktyg i chatten för att följa förlopp och svarstid."))}</p></div>`;
       return;
     }
     const endedIds = new Set(events.filter((e) => e && e.stage === "end" && e.id).map((e) => e.id));
@@ -443,7 +444,7 @@
       const sev = ev.severity || "info";
       const dur = ev.duration_ms != null
         ? `${Math.round(ev.duration_ms)} ms`
-        : (ev.stage === "start" ? (endedIds.has(ev.id) ? L("zakończone", "completed") : L("w toku", "running")) : "");
+        : (ev.stage === "start" ? (endedIds.has(ev.id) ? L("zakończone", "completed", "klar") : L("w toku", "running", "pågår")) : "");
       return `
         <div class="stream-row">
           <div class="stream-top">
@@ -613,10 +614,10 @@
 
     const safRows = [
       [
-        L("Ochrona DME / DDE", "DME / DDE protection"),
+        L("Ochrona DME / DDE", "DME / DDE protection", "DME-/DDE-skydd"),
         scfg.dme_protection_enabled
-          ? L(`Aktywna (${(scfg.protected_dme_addresses || []).join(", ")})`, `Active (${(scfg.protected_dme_addresses || []).join(", ")})`)
-          : L("Wyłączona — pełny dostęp", "Disabled — full access"),
+          ? L(`Aktywna (${(scfg.protected_dme_addresses || []).join(", ")})`, `Active (${(scfg.protected_dme_addresses || []).join(", ")})`, `Aktivt (${(scfg.protected_dme_addresses || []).join(", ")})`)
+          : L("Wyłączona — pełny dostęp", "Disabled — full access", "Avstängt – full åtkomst"),
       ],
       ["Minimalne napięcie (kodowanie)", `${scfg.min_voltage_coding_v ?? 12.2} V`],
       ["Minimalne napięcie (flash)", `${scfg.min_voltage_flash_v ?? 13.2} V`],
@@ -917,11 +918,11 @@
   // VIEW 3: PRECISION INSTRUMENTS & MULTI-SERIES CANVAS CHARTS
   // ------------------------------------------------------------------------
   const INSTRUMENTS = {
-    "inst-rpm":   { label: "Obroty silnika", labelEn: "Engine RPM",   unit: "rpm",  min: 0,    max: 7500, warn: 6000, danger: 6700, cls: "" },
-    "inst-speed": { label: "Prędkość",       labelEn: "Speed",        unit: "km/h", min: 0,    max: 280,  warn: 220,  danger: 260,  cls: "zone-cyan" },
-    "inst-boost": { label: "Doładowanie",    labelEn: "Boost",        unit: "bar",  min: -0.8, max: 2.2,  warn: 1.7,  danger: 2.0,  cls: "" },
-    "inst-volt":  { label: "Napięcie KL30",  labelEn: "KL30 Voltage", unit: "V",    min: 10.0, max: 15.5, warnLow: 12.2, dangerLow: 11.8, cls: "zone-ok" },
-    "inst-temp":  { label: "Temp. oleju",    labelEn: "Oil Temp",     unit: "°C",   min: 40,   max: 140,  warn: 115,  danger: 128,  cls: "zone-warn" },
+    "inst-rpm":   { label: "Obroty silnika", labelEn: "Engine RPM",   labelSv: "Motorvarvtal",  unit: "rpm",  min: 0,    max: 7500, warn: 6000, danger: 6700, cls: "" },
+    "inst-speed": { label: "Prędkość",       labelEn: "Speed",        labelSv: "Hastighet",     unit: "km/h", min: 0,    max: 280,  warn: 220,  danger: 260,  cls: "zone-cyan" },
+    "inst-boost": { label: "Doładowanie",    labelEn: "Boost",        labelSv: "Laddtryck",     unit: "bar",  min: -0.8, max: 2.2,  warn: 1.7,  danger: 2.0,  cls: "" },
+    "inst-volt":  { label: "Napięcie KL30",  labelEn: "KL30 Voltage", labelSv: "KL30-spänning", unit: "V",    min: 10.0, max: 15.5, warnLow: 12.2, dangerLow: 11.8, cls: "zone-ok" },
+    "inst-temp":  { label: "Temp. oleju",    labelEn: "Oil Temp",     labelSv: "Oljetemp.",     unit: "°C",   min: 40,   max: 140,  warn: 115,  danger: 128,  cls: "zone-warn" },
   };
 
   function initInstruments() {
@@ -930,7 +931,7 @@
       if (!el) return;
       el.innerHTML = `
         <div class="inst-head">
-          <span>${esc(L(cfg.label, cfg.labelEn))}</span>
+          <span>${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
           <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">OK</span>
         </div>
         <div class="inst-reading">
@@ -1009,7 +1010,7 @@
     }
 
     renderPeaks();
-    $("#gauge-sample-meta").textContent = L(`${state.samples.length} próbek`, `${state.samples.length} samples`);
+    $("#gauge-sample-meta").textContent = L(`${state.samples.length} próbek`, `${state.samples.length} samples`, `${state.samples.length} avläsningar`);
 
     drawAllCharts();
   }
@@ -1139,7 +1140,7 @@
     if (state.demoTimer) {
       clearInterval(state.demoTimer);
       state.demoTimer = null;
-      $("#btn-gauge-demo").textContent = L("Symulacja biurkowa", "Desk Simulation");
+      $("#btn-gauge-demo").textContent = L("Symulacja biurkowa", "Desk Simulation", "Skrivbordssimulering");
     }
   }
 
@@ -1147,7 +1148,7 @@
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
-      $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples");
+      $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
     state.telemetryMode = newMode;
@@ -1161,7 +1162,7 @@
     stopLivePolling();
     resetTelemetryBuffer("demo");
     state.demoTick = 0;
-    $("#btn-gauge-demo").textContent = L("Zatrzymaj symulację", "Stop Simulation");
+    $("#btn-gauge-demo").textContent = L("Zatrzymaj symulację", "Stop Simulation", "Stoppa simulering");
     state.demoTimer = setInterval(() => {
       state.demoTick += 1;
       const t = state.demoTick;
@@ -1191,13 +1192,13 @@
       pushTelemetryPoint({ ts: Date.now() / 1000, rpm, speed, boost, volt, oil, coolant });
 
       const rows = [
-        [L("Źródło", "Source"), L("Symulacja biurkowa (0 pakietów na magistrali)", "Desk Simulation (0 bus packets)")],
-        [L("Bieg (ZF 8HP)", "Gear (ZF 8HP)"), gear],
-        [L("Obroty silnika", "Engine RPM"), `${Math.round(rpm)} rpm`],
-        [L("Prędkość", "Speed"), `${Math.round(speed)} km/h`],
-        [L("Doładowanie", "Boost Pressure"), `${boost.toFixed(2)} bar`],
-        [L("Temperatura oleju / cieczy", "Oil / Coolant Temp"), `${oil.toFixed(1)} °C / ${coolant.toFixed(1)} °C`],
-        [L("Napięcie KL30", "KL30 Voltage"), `${volt.toFixed(2)} V`],
+        [L("Źródło", "Source", "Källa"), L("Symulacja biurkowa (0 pakietów na magistrali)", "Desk Simulation (0 bus packets)", "Skrivbordssimulering (0 paket på bussen)")],
+        [L("Bieg (ZF 8HP)", "Gear (ZF 8HP)", "Växel (ZF 8HP)"), gear],
+        [L("Obroty silnika", "Engine RPM", "Motorvarvtal"), `${Math.round(rpm)} rpm`],
+        [L("Prędkość", "Speed", "Hastighet"), `${Math.round(speed)} km/h`],
+        [L("Doładowanie", "Boost Pressure", "Laddtryck"), `${boost.toFixed(2)} bar`],
+        [L("Temperatura oleju / cieczy", "Oil / Coolant Temp", "Olje-/kylvätsketemp."), `${oil.toFixed(1)} °C / ${coolant.toFixed(1)} °C`],
+        [L("Napięcie KL30", "KL30 Voltage", "KL30-spänning"), `${volt.toFixed(2)} V`],
       ];
       $("#raw-readings-grid").innerHTML = renderKvTable(rows);
     }, 220);
@@ -1505,11 +1506,11 @@
     }
     el.innerHTML = `
       <table class="grid-table">
-        <thead><tr><th>${esc(L("ECU i CAFD", "ECU & CAFD"))}</th><th>${esc(L("Opis kodowania", "Coding Description"))}</th><th>${esc(L("Źródło", "Source"))}</th><th>${esc(L("Parametry FDL", "FDL Parameters"))}</th></tr></thead>
+        <thead><tr><th>${esc(L("ECU i CAFD", "ECU & CAFD", "Styrenhet och CAFD"))}</th><th>${esc(L("Opis kodowania", "Coding Description", "Kodningsbeskrivning"))}</th><th>${esc(L("Źródło", "Source", "Källa"))}</th><th>${esc(L("Parametry FDL", "FDL Parameters", "FDL-parametrar"))}</th></tr></thead>
         <tbody>
           ${entries.slice(0, 150).map((e) => `
             <tr>
-              <td class="mono"><span class="tag tag-accent">${esc(e.ecu_name || e.ecu || "ECU")}</span>${e.incomplete ? ` <span class="tag tag-warn" title="${esc(L(`Pominięto ${e.skipped_functions_count || 1} funkcji`, `Skipped ${e.skipped_functions_count || 1} functions`))}">${esc(L("Niepełny", "Incomplete"))}</span>` : ""}<div style="font-size:11.5px;color:var(--fg-muted);margin-top:3px;">${esc(e.cafd_id || e.caf_id || "")}</div></td>
+              <td class="mono"><span class="tag tag-accent">${esc(e.ecu_name || e.ecu || "ECU")}</span>${e.incomplete ? ` <span class="tag tag-warn" title="${esc(L(`Pominięto ${e.skipped_functions_count || 1} funkcji`, `Skipped ${e.skipped_functions_count || 1} functions`, `${e.skipped_functions_count || 1} funktioner hoppades över`))}">${esc(L("Niepełny", "Incomplete", "Ofullständig"))}</span>` : ""}<div style="font-size:11.5px;color:var(--fg-muted);margin-top:3px;">${esc(e.cafd_id || e.caf_id || "")}</div></td>
               <td style="font-weight:500;">${esc(e.description || e.name || "")}</td>
               <td style="font-size:12px;color:var(--fg-secondary);">${esc(e.author || "")}<div class="mono" style="font-size:11px;color:var(--fg-muted);">${esc(e.source_file || e.file || "")}</div></td>
               <td class="mono" style="font-size:11.5px;">${(e.patches || []).slice(0, 4).map((p) => `${esc(p.function_name || p.function || p.did_hex || "")} = ${esc(p.option_name || p.value_hex || p.value || "")}`).join("<br/>")}</td>
@@ -1669,24 +1670,24 @@
       try {
         const parsed = JSON.parse(ev.data);
         el.classList.add("connected");
-        el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active"))}</span>`;
+        el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
         applyStateSnapshot(parsed);
       } catch (_) {}
     });
     es.onerror = () => {
       el.classList.remove("connected");
-      el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream"))}</span>`;
+      el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream", "Återansluter dataström"))}</span>`;
       const sp = $("#shield-pill");
       if (sp) {
         sp.classList.remove("state-ok", "state-danger");
         sp.classList.add("state-warn");
-        $("#shield-text").textContent = L("Status magistrali nieznany (brak SSE)", "Bus status unknown (no SSE)");
+        $("#shield-text").textContent = L("Status magistrali nieznany (brak SSE)", "Bus status unknown (no SSE)", "Status för bussen okänd (ingen SSE)");
       }
     };
   }
 
   // ------------------------------------------------------------------------
-  // Bilingual UI (PL / EN)
+  // UI languages (PL / EN / SV)
   // ------------------------------------------------------------------------
   const UI_I18N = {
     pl: {
@@ -1845,10 +1846,88 @@
       cs_caf_ph: "CAFD (optional)",
       btn_filter: "Filter",
     },
+    sv: {
+      readonly_tag: "Endast läsning",
+      no_session: "Ingen session",
+      lbl_connection: "Anslutning",
+      lbl_rpm: "Varvtal",
+      lbl_speed: "Hastighet",
+      bus_free: "Bussen ledig",
+      mode_observer: "Observatör",
+      mode_live: "Live-läsning",
+      nav_overview: "Översikt",
+      nav_ista: "ISTA+ databas",
+      nav_telemetry: "Telemetri",
+      nav_esys: "E-Sys offline",
+      nav_safety: "Säkerhet",
+      sse_connecting: "Ansluter dataström",
+      rail_caption: "Lokalt gränssnitt på 127.0.0.1 utan skrivning till styrenheter. Alla skrivningar går via MCP med kontroll i SafetyGate.",
+      h1_overview: "AI-diagnosstation",
+      lead_overview: "Passiv avlyssning av MCP-händelseströmmen. Verktygsanrop visas live medan assistenten arbetar.",
+      dme_protected: "DME 0x12 / 0x13 skyddade",
+      follow_ai: "Följ AI-kontext",
+      h2_ecu_topology: "Styrenhetstopologi (ECU)",
+      key_ok: "Svarar",
+      key_dtc: "Felkod (DTC)",
+      key_dme: "Skyddad DME",
+      key_idle: "Ej avläst",
+      h2_spotlight: "AI-kontext i fokus",
+      waiting: "Väntar",
+      empty_spotlight: "När AI:n granskar en felkod (DTC), en reparationsanvisning i ISTA+, ett SVG-kopplingsschema, en hälsorapport eller NCD-skillnader visas förhandsvisningen här automatiskt.",
+      h2_mcp_stream: "MCP-ström",
+      h1_ista: "ISTA+ 4.62 servicedatabas",
+      lead_ista: "Offlinesökning i lokal SQLite-databas: felkoder (DTC), reparationsanvisningar steg för steg med bilder, SVG-kopplingsscheman och åtdragningsmoment.",
+      ista_opt_fault: "Felkod (DTC)",
+      ista_opt_docs: "Anvisningar och procedurer",
+      ista_opt_wiring: "SVG-kopplingsscheman",
+      ista_opt_torques: "Åtdragningsmoment och vätskor",
+      ista_opt_vin: "VIN-avkodare",
+      ista_query_ph: "Ange hexkod (t.ex. 8041B6), sökord (t.ex. spark plug, BDC) eller VIN med 17 tecken...",
+      ista_model_ph: "Modell (t.ex. F48)",
+      btn_search: "Sök",
+      h1_telemetry: "Telemetri och parameterdiagram",
+      lead_telemetry: "Endast läsning (EDIABAS Read-Only). Avläsningen pausas automatiskt när AI:n tar över fordonsbussen.",
+      btn_reset_peaks: "Nollställ maxvärden",
+      btn_export_csv: "Exportera CSV",
+      btn_start_live: "Starta avläsning",
+      btn_stop_live: "Stoppa avläsning",
+      btn_demo: "Skrivbordssimulering",
+      h1_esys: "E-Sys offline och kodningsdatabas",
+      lead_esys: "Bläddra i SVT-trädet med styrenheter, 23 Cheat Sheets i XML, OpenCAFDMap-definitioner, Golden Backups och FSC-/SFA-ordlistor.",
+      btn_refresh: "Uppdatera",
+      sub_svt: "SVT-träd",
+      sub_ocm: "OpenCAFDMap och RE",
+      sub_files: "Säkerhetskopior och diffar",
+      sub_dicts: "FSC- och SFA-ordlista",
+      h1_safety: "Fordonsbussens säkerhet och granskningslogg",
+      lead_safety: "Låsstatus för VehicleBusArbiter, aktiva gränsvärden i SafetyGate och historik över säkerhetshändelser.",
+      state_free: "Ledig",
+      h2_safety_limits: "Gränsvärden i SafetyGate",
+      state_active: "Aktiva",
+      h2_audit_log: "Granskningslogg",
+      pk_rpm: "Max varvtal",
+      pk_speed: "Max hastighet",
+      pk_boost: "Max laddtryck",
+      pk_oil: "Max oljetemp.",
+      pk_volt: "Min KL30",
+      pk_0100: "0–100 km/h",
+      ch_speed_rpm: "Hastighet och motorvarvtal",
+      leg_rpm: "Varvtal (rpm)",
+      leg_speed: "Hastighet (km/h)",
+      ch_boost_temp: "Laddtryck och temperaturer",
+      leg_boost: "Laddtryck (bar)",
+      leg_oil: "Olja (°C)",
+      leg_coolant: "Kylvätska (°C)",
+      h2_last_sample: "Senaste EDIABAS-avläsning",
+      h2_cs_catalog: "FDL-kodningskatalog (XML)",
+      cs_query_ph: "Sök (t.ex. start stop, carplay, mirror)...",
+      cs_caf_ph: "CAFD (valfritt)",
+      btn_filter: "Filtrera",
+    },
   };
 
   function applyUiLang(lang) {
-    const eff = lang === "en" ? "en" : "pl";
+    const eff = ["en", "sv"].includes(lang) ? lang : "pl";
     state.lang = eff;
     try { localStorage.setItem("bmw_bridge_lang", eff); } catch (_) {}
     document.documentElement.lang = eff;
@@ -1861,26 +1940,23 @@
       const key = el.getAttribute("data-i18n-placeholder");
       if (key && dict[key] !== undefined) el.setAttribute("placeholder", dict[key]);
     });
-    const bPl = $("#btn-lang-pl");
-    const bEn = $("#btn-lang-en");
-    if (bPl && bEn) {
-      bPl.classList.toggle("active", eff === "pl");
-      bPl.setAttribute("aria-pressed", String(eff === "pl"));
-      bEn.classList.toggle("active", eff === "en");
-      bEn.setAttribute("aria-pressed", String(eff === "en"));
-    }
+    Object.keys(UI_I18N).forEach((code) => {
+      const b = $(`#btn-lang-${code}`);
+      if (!b) return;
+      b.classList.toggle("active", eff === code);
+      b.setAttribute("aria-pressed", String(eff === code));
+    });
     initInstruments();
     renderPeaks();
     const sseEl = $("#sse-status");
     if (sseEl && sseEl.classList.contains("connected")) {
-      sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active"))}</span>`;
+      sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
     }
     if (state.latest) applyStateSnapshot(state.latest);
     if (state.esysData?.cheatsheets) renderCheatSheets(state.esysData.cheatsheets);
   }
 
-  $("#btn-lang-pl")?.addEventListener("click", () => applyUiLang("pl"));
-  $("#btn-lang-en")?.addEventListener("click", () => applyUiLang("en"));
+  Object.keys(UI_I18N).forEach((code) => $(`#btn-lang-${code}`)?.addEventListener("click", () => applyUiLang(code)));
 
   async function boot() {
     let savedLang = "pl";
