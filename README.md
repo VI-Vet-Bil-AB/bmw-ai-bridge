@@ -1,6 +1,6 @@
 <div align="center">
 
-<p align="right"><strong>English</strong> | <a href="README.pl.md">Polski</a></p>
+<p align="right"><strong>English</strong> | <a href="README.pl.md">Polski</a> | <a href="README.sv.md">Svenska</a></p>
 
 # BMW AI Bridge (`bmw-ai-bridge`)
 
@@ -15,7 +15,7 @@ Connect **Claude Desktop, Cursor, Codex, Antigravity**, or any **Model Context P
 [![MCP Tools](https://img.shields.io/badge/MCP-40%20Tools%20%7C%2010%20Resources%20%7C%206%20Prompts-10B981?style=flat-square)](#feature-matrix)
 [![Tests](https://img.shields.io/badge/Automated%20Tests-79%2F79%20Passing-22C55E?style=flat-square)](#quick-setup-one-command)
 [![Live HIL](https://img.shields.io/badge/Live%20Vehicle%20Tested-BMW%20F48%20(ENET)-0EA5E9?style=flat-square)](#feature-matrix)
-[![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN)-6366F1?style=flat-square)](#zero-write-web-ui-cockpit)
+[![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN%20%2F%20SV)-6366F1?style=flat-square)](#zero-write-web-ui-cockpit)
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-F59E0B?style=flat-square)](LICENSE)
 
 [Feature Matrix](#-feature-matrix) • [Architecture](#-architecture) • [Safety Model](#-how-safety-works) • [Quick Setup](#-quick-setup-one-command) • [Supported Vehicles](#-supported-vehicles--presets) • [Roadmap](#-roadmap--known-limitations)
@@ -74,7 +74,7 @@ Connect **Claude Desktop, Cursor, Codex, Antigravity**, or any **Model Context P
 | ✅ | **Native EDIABAS 64-bit (`api64.dll`)** | Direct job execution over ENET, ICOM, and dedicated **D-CAN (`EdiabasLib`)** worker (`ediabas_run_job`, `ediabas_clear_faults`) |
 | ✅ | **Tool32 BEST/2 Offline Inspector** | Inspect 1,433 `.prg` & 433 `.grp` files (jobs, arguments, results, tables) without a car (`ediabas_sgbd_catalog`, `ediabas_sgbd_inspect_deep`) |
 | ✅ | **Live Telemetry & Health / Pre-Purchase Audit** | Multi-ECU live telemetry, full Vehicle Health Report, and Pre-Purchase Forensic Audit (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
-| ✅ | **Zero-Write Web UI Cockpit (PL / EN)** | Local `127.0.0.1:8765` live dashboard, ECU matrix, SVG viewer & gauges (`bmw_ai_bridge.cli ui`) |
+| ✅ | **Zero-Write Web UI Cockpit (PL / EN / SV)** | Local `127.0.0.1:8765` live dashboard, ECU matrix, SVG viewer & gauges (`bmw_ai_bridge.cli ui`) |
 | ✅ | **Live Vehicle Verification (ENET — Read / Telemetry / Backup)** | Verified live on BMW F48 (19/19 ECUs, 88/88 road telemetry reads, 22× NCD backup); automated tests 79/79 passing |
 | ☐ | **Modular Folder Refactor** | Splitting monolithic `server.py` & `EsysPsdzWorker.java` right after live testing |
 
@@ -85,7 +85,7 @@ Connect **Claude Desktop, Cursor, Codex, Antigravity**, or any **Model Context P
 ```mermaid
 flowchart LR
     AI["AI Client<br/>Claude / Cursor / Codex / Antigravity"] <-->|MCP stdio| MCP["bmw-ai-bridge MCP Server<br/>Python 3.11+ (40 Tools)"]
-    UI["Zero-Write Web UI Cockpit<br/>127.0.0.1:8765 (PL / EN)"] -.->|SSE Read-Only| MCP
+    UI["Zero-Write Web UI Cockpit<br/>127.0.0.1:8765 (PL / EN / SV)"] -.->|SSE Read-Only| MCP
 
     subgraph Safety["Fail-Closed Safety Layer"]
         SG["SafetyGate<br/>Voltage / RPM=0 / DME Lock<br/>Golden Backup / plan_hash"]
@@ -187,7 +187,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 ## Zero-Write Web UI Cockpit
 
-Launch `bmw_ai_bridge.cli ui` and open `http://127.0.0.1:8765` for a 100% offline, **Zero-Write** companion workbench with a **PL / EN language switcher** in the top bar:
+Launch `bmw_ai_bridge.cli ui` and open `http://127.0.0.1:8765` for a 100% offline, **Zero-Write** companion workbench with a **PL / EN / SV language switcher** in the top bar:
 
 ![BMW AI Bridge — Overview Cockpit](docs/screenshots/cockpit-overview.png)
 
