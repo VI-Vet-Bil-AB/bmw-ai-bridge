@@ -1,12 +1,12 @@
 <div align="center">
 
-<p align="right"><a href="README.md">English</a> | <strong>Polski</strong></p>
+<p align="right"><a href="README.md">English</a> | <strong>Polski</strong> | <a href="README.sv.md">Svenska</a></p>
 
 # BMW AI Bridge (`bmw-ai-bridge`)
 
 ### Natywny serwer AI MCP dla BMW E-Sys, PSdZData, ISTA+ i EDIABAS (Tool32)
 
-Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta **Model Context Protocol (MCP)** bezpośrednio do Twoich lokalnych programów BMW na Windows x64 — z **wielowarstwowymi zabezpieczeniami fail-closed** oraz **Kokpitem Web UI Zero-Write (PL / EN)**.
+Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta **Model Context Protocol (MCP)** bezpośrednio do Twoich lokalnych programów BMW na Windows x64 — z **wielowarstwowymi zabezpieczeniami fail-closed** oraz **Kokpitem Web UI Zero-Write (PL / EN / SV)**.
 
 [![Platform](https://img.shields.io/badge/System-Windows%20x64-0078D6?style=flat-square&logo=windows)](#wymagania)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#wymagania)
@@ -15,7 +15,7 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 [![MCP Tools](https://img.shields.io/badge/MCP-40%20Narzędzi%20%7C%2010%20Zasobów%20%7C%206%20Promptów-10B981?style=flat-square)](#macierz-funkcji)
 [![Tests](https://img.shields.io/badge/Testy%20automatyczne-79%2F79%20OK-22C55E?style=flat-square)](#szybka-instalacja-1-komenda)
 [![Live HIL](https://img.shields.io/badge/Testowane%20na%20żywym%20aucie-BMW%20F48%20(ENET)-0EA5E9?style=flat-square)](#macierz-funkcji)
-[![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN)-6366F1?style=flat-square)](#kokpit-web-ui-zero-write)
+[![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN%20%2F%20SV)-6366F1?style=flat-square)](#kokpit-web-ui-zero-write)
 [![License](https://img.shields.io/badge/Licencja-PolyForm%20Noncommercial%201.0.0-F59E0B?style=flat-square)](LICENSE)
 
 [Macierz funkcji](#-macierz-funkcji) • [Architektura](#-architektura) • [Zabezpieczenia](#-jak-działają-zabezpieczenia) • [Szybka instalacja](#-szybka-instalacja-1-komenda) • [Obsługiwane auta i presety](#-obsługiwane-pojazdy-i-presety) • [Roadmapa](#-roadmapa-i-znane-ograniczenia)
@@ -74,7 +74,7 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 | ✅ | **Natywny EDIABAS 64-bit (`api64.dll`)** | Bezpośrednie wywoływanie jobów po ENET, ICOM oraz przez dedykowany worker **D-CAN (`EdiabasLib`)** (`ediabas_run_job`, `ediabas_clear_faults`) |
 | ✅ | **Offline Inspektor Tool32 BEST/2** | Podgląd 1 433 plików `.prg` i 433 `.grp` (joby, argumenty, wyniki, tabele) bez podpinania auta (`ediabas_sgbd_catalog`, `ediabas_sgbd_inspect_deep`) |
 | ✅ | **Telemetria Live, Raport Zdrowia i Audyt Przedzakupowy** | Telemetria multi-ECU, pełny raport zdrowia oraz audyt przedzakupowy (liczniki flash, przebieg, ACSM EDR, akumulator) (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
-| ✅ | **Kokpit Web UI Zero-Write (PL / EN)** | Lokalny panel `127.0.0.1:8765`, topologia ECU, przeglądarka SVG i wskaźniki (`bmw_ai_bridge.cli ui`) |
+| ✅ | **Kokpit Web UI Zero-Write (PL / EN / SV)** | Lokalny panel `127.0.0.1:8765`, topologia ECU, przeglądarka SVG i wskaźniki (`bmw_ai_bridge.cli ui`) |
 | ✅ | **Testy na żywym aucie (ENET — Odczyt / Telemetria / Backup)** | Zweryfikowane na żywo na BMW F48 (19/19 ECU, 88/88 odczyty telemetrii w czasie jazdy, backup 22× NCD); testy automatyczne 79/79 OK |
 | ☐ | **Refaktor struktury na foldery** | Rozbicie dużych plików `server.py` i `EsysPsdzWorker.java` zaraz po testach na aucie |
 
@@ -85,7 +85,7 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 ```mermaid
 flowchart LR
     AI["Klient AI<br/>Claude / Cursor / Codex / Antigravity"] <-->|MCP stdio| MCP["Serwer MCP bmw-ai-bridge<br/>Python 3.11+ (40 narzędzi)"]
-    UI["Kokpit Web UI Zero-Write<br/>127.0.0.1:8765 (PL / EN)"] -.->|SSE Tylko Odczyt| MCP
+    UI["Kokpit Web UI Zero-Write<br/>127.0.0.1:8765 (PL / EN / SV)"] -.->|SSE Tylko Odczyt| MCP
 
     subgraph Safety["Warstwa bezpieczeństwa (Fail-Closed)"]
         SG["SafetyGate<br/>Napięcie / RPM=0 / Blokada DME<br/>Golden Backup / plan_hash"]
@@ -187,7 +187,7 @@ Skrypt `setup.ps1` automatycznie wykrywa ścieżki BMW, tworzy `.venv`, kompiluj
 
 ## Kokpit Web UI Zero-Write
 
-Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać z lokalnego, w 100% offline panelu **Zero-Write** z przełącznikiem języka **PL / EN** w górnym menu:
+Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać z lokalnego, w 100% offline panelu **Zero-Write** z przełącznikiem języka **PL / EN / SV** w górnym menu:
 
 ![BMW AI Bridge — Przegląd Kokpitu](docs/screenshots/cockpit-overview.png)
 
