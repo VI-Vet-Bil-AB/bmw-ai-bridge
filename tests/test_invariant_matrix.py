@@ -171,6 +171,20 @@ def _make_isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
     return orch, tools, files
 
 
+def _ensure_esys_bat_for_dry_run(orch: ExecutionOrchestrator, tmp_path: Path) -> None:
+    """Give dry-run E-Sys paths a placeholder E-Sys.bat when no real E-Sys is installed (CI runners).
+
+    Dry runs only check that E-Sys.bat exists and build the command; they never start it. With a real
+    install (workshop machine) nothing changes, so real-binary checks that read esys_home still run.
+    """
+    if orch.cfg.paths.esys_bat.is_file():
+        return
+    stub_home = tmp_path / "stub_esys_home"
+    stub_home.mkdir(parents=True, exist_ok=True)
+    (stub_home / "E-Sys.bat").write_bytes(b"@echo off\r\nexit /b 99\r\n")
+    orch.cfg.paths.esys_home = stub_home
+
+
 def _build_mutating_entrypoints(files: dict[str, Path], *, vin: str = VIN_A, ip: str = IP_A) -> list[tuple[str, str, dict[str, Any]]]:
     """Canonical matrix of ALL 15 mutating live vehicle entrypoints across the 11 mutating MCP tools."""
     return [
@@ -1319,6 +1333,7 @@ def test_matrix_13_wave23_general_audit_invariants(tmp_path: Path, monkeypatch: 
     from bmw_ai_bridge.ui_server import create_ui_app
 
     orch, tools, files = _make_isolated_env(tmp_path, monkeypatch)
+    _ensure_esys_bat_for_dry_run(orch, tmp_path)
     try:
         # 1. edit_svt_xml(set_vin=...) updates <header vinLong="..."> without inserting un-namespaced <vin> (svt.xsd)
         svt_ns = tmp_path / "svt_xsd.xml"
@@ -2428,6 +2443,8 @@ def test_wave27_real_binary_happy_path_fixes(tmp_path: Path, monkeypatch: pytest
     assert was_staged is True and "vinLong" not in Path(staged_fa_p).read_text(encoding="utf-8")
 
     orch, tools, files = _make_isolated_env(tmp_path, monkeypatch)
+    real_esys_home = orch.cfg.paths.esys_home  # keep for the PSdZ jar probe below
+    _ensure_esys_bat_for_dry_run(orch, tmp_path)
     try:
         # 6. Bug #13: BEV / manual (has_egs=False, speed=0.0) passes SafetyGate coding without confirm_vehicle_stationary_pn_brake
         pf_bev = orch.safety.evaluate_preflight(
@@ -2579,7 +2596,7 @@ def test_wave27_real_binary_happy_path_fixes(tmp_path: Path, monkeypatch: pytest
             assert "FinalizeTestAction" in v_acts and v_acts.index("FinalizeTestAction") < v_acts.index("ZipResultAction"), v_acts
 
         # 15. Bug #4 live PSdZ FA.parseXML check: staged ECE FA parses cleanly in real PSdZ without C080!
-        esys_lib = orch.cfg.paths.esys_home / "lib"
+        esys_lib = real_esys_home / "lib"
         if (esys_lib / "PsdZ" / "psdz-api.jar").is_file() and shutil.which("javac") and shutil.which("java"):
             cp_dirs = sorted({str(j.parent) for j in esys_lib.rglob("*.jar")})
             cp = ";".join(f"{d}/*" for d in cp_dirs)
