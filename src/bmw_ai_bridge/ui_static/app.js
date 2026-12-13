@@ -81,8 +81,8 @@
     for (const [p, e, s] of map) {
       if (out.includes(p)) out = out.replace(p, L(p, e, s));
     }
-    if (out === raw && /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(out) && toolName) {
-      return state.lang === "sv" ? `MCP-verktyg: ${toolName}` : `MCP tool: ${toolName}`;
+    if (state.lang === "en" && out === raw && /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(out) && toolName) {
+      return `MCP tool: ${toolName}`;
     }
     return out;
   }
