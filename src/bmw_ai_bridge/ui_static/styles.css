@@ -1221,7 +1221,7 @@ table.grid-table tbody tr:hover td {
 /* ==========================================================================
    RESPONSIVE & REDUCED MOTION
    ========================================================================== */
-@media (min-width: 961px) and (max-width: 1700px) {
+@media (960px < width <= 1700px) {
   :root { --bar-h: 88px; }
   .chrome-bar { flex-wrap: wrap; padding-block: 6px; row-gap: 6px; }
   .vehicle-strip { order: 1; flex-basis: 100%; }
