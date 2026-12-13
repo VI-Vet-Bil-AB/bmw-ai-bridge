@@ -159,7 +159,7 @@ Kör du en annan version och får fel? **[Öppna ett Version Support Issue](http
 ## Snabbinstallation (ett kommando)
 
 ```powershell
-git clone https://github.com/PolcioHubi/bmw-ai-bridge.git
+git clone https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge.git
 cd bmw-ai-bridge
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
