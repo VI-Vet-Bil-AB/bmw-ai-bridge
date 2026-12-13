@@ -32,7 +32,7 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 > **Verifierad på riktig bil (BMW F48 X1 xDrive28i, ENET / BN2020):**
 > Testad live på en riktig BMW F48 för **diagnos med endast läsning, live-telemetri, säkerhetskopiering av VCM/SVT/NCD via E-Sys/PSdZ, testplaner från ISTA-databasen, FDL-patchning och signering samt SafetyGate-spärrar**:
 > - **Verifierat live på bil:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` styrdon `complete`), `ediabas_live_telemetry` (alla 5 förinställningar, `54/54` avläsningar OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ: VIN, I-Step, FA, SVT för `20/20` styrdon), `vehicle_snapshot_backup` (`full_backup=True`, SHA-256-verifierad, **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + BTLD-signering), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + live SafetyGate-skydd `< 12.2 V`), `ista_calculate_test_plan` och Zero-Write Web UI-cockpiten.
-> - **Nästa steg:** Live-skrivning till styrdon (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrdon, [öppna ett GitHub Issue](https://github.com/PolcioHubi/bmw-ai-bridge/issues) och bifoga loggar!
+> - **Nästa steg:** Live-skrivning till styrdon (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrdon, [öppna ett GitHub Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) och bifoga loggar!
 
 > [!NOTE]
 > **Om kodstrukturen:**
@@ -152,7 +152,7 @@ Eftersom `setup.ps1` kompilerar båda workerna lokalt mot dina installerade bibl
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(utöver verifierade `4.62.11`)*
 - **Äldre versioner** (t.ex. 32-bitars ISTA < 4.32, eller äldre E-Sys 3.27–3.40 / 22.x som saknar nyare PSdZ API-klasser som `SecureDiagnostics` / `SecureCoding` / `SFA`) kan misslyckas vid `javac`-kompileringen eller vid körning av `TestAutomation.exe`.
 
-Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/PolcioHubi/bmw-ai-bridge/issues/new?template=version_support.md)** med felloggen från `.\setup.ps1` / `doctor` och metadatadumpen i klartext från mallen (`compat_report.txt`, endast klassnamn och metodsignaturer). **Ladda inte upp några BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer**: loggar i klartext och `javap`-signaturer räcker för att lägga till kompatibilitet.
+Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** med felloggen från `.\setup.ps1` / `doctor` och metadatadumpen i klartext från mallen (`compat_report.txt`, endast klassnamn och metodsignaturer). **Ladda inte upp några BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer**: loggar i klartext och `javap`-signaturer räcker för att lägga till kompatibilitet.
 
 ---
 
