@@ -1506,7 +1506,7 @@
     }
     el.innerHTML = `
       <table class="grid-table">
-        <thead><tr><th>${esc(L("ECU i CAFD", "ECU & CAFD", "Styrenhet och CAFD"))}</th><th>${esc(L("Opis kodowania", "Coding Description", "Kodningsbeskrivning"))}</th><th>${esc(L("Źródło", "Source", "Källa"))}</th><th>${esc(L("Parametry FDL", "FDL Parameters", "FDL-parametrar"))}</th></tr></thead>
+        <thead><tr><th>${esc(L("ECU i CAFD", "ECU & CAFD", "Styrdon och CAFD"))}</th><th>${esc(L("Opis kodowania", "Coding Description", "Kodningsbeskrivning"))}</th><th>${esc(L("Źródło", "Source", "Källa"))}</th><th>${esc(L("Parametry FDL", "FDL Parameters", "FDL-parametrar"))}</th></tr></thead>
         <tbody>
           ${entries.slice(0, 150).map((e) => `
             <tr>
@@ -1861,12 +1861,12 @@
       nav_esys: "E-Sys offline",
       nav_safety: "Säkerhet",
       sse_connecting: "Ansluter dataström",
-      rail_caption: "Lokalt gränssnitt på 127.0.0.1 utan skrivning till styrenheter. Alla skrivningar går via MCP med kontroll i SafetyGate.",
+      rail_caption: "Lokalt gränssnitt på 127.0.0.1 utan skrivning till styrdon. Alla skrivningar går via MCP med kontroll i SafetyGate.",
       h1_overview: "AI-diagnosstation",
       lead_overview: "Passiv avlyssning av MCP-händelseströmmen. Verktygsanrop visas live medan assistenten arbetar.",
       dme_protected: "DME 0x12 / 0x13 skyddade",
       follow_ai: "Följ AI-kontext",
-      h2_ecu_topology: "Styrenhetstopologi (ECU)",
+      h2_ecu_topology: "Styrdonstopologi (ECU)",
       key_ok: "Svarar",
       key_dtc: "Felkod (DTC)",
       key_dme: "Skyddad DME",
@@ -1893,7 +1893,7 @@
       btn_stop_live: "Stoppa avläsning",
       btn_demo: "Skrivbordssimulering",
       h1_esys: "E-Sys offline och kodningsdatabas",
-      lead_esys: "Bläddra i SVT-trädet med styrenheter, 23 Cheat Sheets i XML, OpenCAFDMap-definitioner, Golden Backups och FSC-/SFA-ordlistor.",
+      lead_esys: "Bläddra i SVT-trädet med styrdon, 23 Cheat Sheets i XML, OpenCAFDMap-definitioner, Golden Backups och FSC-/SFA-ordlistor.",
       btn_refresh: "Uppdatera",
       sub_svt: "SVT-träd",
       sub_ocm: "OpenCAFDMap och RE",

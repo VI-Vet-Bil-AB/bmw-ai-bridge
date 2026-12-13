@@ -31,8 +31,8 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 > [!TIP]
 > **Verifierad på riktig bil (BMW F48 X1 xDrive28i, ENET / BN2020):**
 > Testad live på en riktig BMW F48 för **diagnos med endast läsning, live-telemetri, säkerhetskopiering av VCM/SVT/NCD via E-Sys/PSdZ, testplaner från ISTA-databasen, FDL-patchning och signering samt SafetyGate-spärrar** (`77/77` automatiska tester godkända):
-> - **Verifierat live på bil:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` styrenheter `complete`), `ediabas_live_telemetry` (alla 5 förinställningar, `54/54` avläsningar OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ: VIN, I-Step, FA, SVT för `20/20` styrenheter), `vehicle_snapshot_backup` (`full_backup=True`, SHA-256-verifierad, **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + BTLD-signering), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + live SafetyGate-skydd `< 12.2 V`), `ista_calculate_test_plan` och Zero-Write Web UI-cockpiten.
-> - **Nästa steg:** Live-skrivning till styrenhet (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrenheter, [öppna ett GitHub Issue](https://github.com/PolcioHubi/bmw-ai-bridge/issues) och bifoga loggar!
+> - **Verifierat live på bil:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` styrdon `complete`), `ediabas_live_telemetry` (alla 5 förinställningar, `54/54` avläsningar OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ: VIN, I-Step, FA, SVT för `20/20` styrdon), `vehicle_snapshot_backup` (`full_backup=True`, SHA-256-verifierad, **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + BTLD-signering), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + live SafetyGate-skydd `< 12.2 V`), `ista_calculate_test_plan` och Zero-Write Web UI-cockpiten.
+> - **Nästa steg:** Live-skrivning till styrdon (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrdon, [öppna ett GitHub Issue](https://github.com/PolcioHubi/bmw-ai-bridge/issues) och bifoga loggar!
 
 > [!NOTE]
 > **Om kodstrukturen:**
@@ -56,7 +56,7 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 | ✅ | **Golden Backup och verifiering av återställning** | Fullständig FA + SVT + live-NCD med SHA-256-manifest (`vehicle_snapshot_backup`, `vehicle_backups_manage`) |
 | ✅ | **KIS / ODX offline-utforskare** | I-Step-horisonter, uppslag av SWE-beroenden, ODX-granskning (`esys_kis_explorer`) |
 | ✅ | **FSC / SWT och säker diagnostik** | SWT-status, Service 29-autentisering, KDS-kontroll, begäran om Programming Token, SFA-ordlista (`esys_fsc_swt`, `esys_secure_diagnostics`, `esys_ecu_advanced`) |
-| ✅ | **Verifierat på riktig bil (läsning / säkerhetskopia / dry-run)** | Verifierat live på BMW F48 (ENET): SVT för 20/20 styrenheter, Golden Backup med 22× NCD, 54/54 telemetriavläsningar, SafetyGate; live-skrivning är nästa steg |
+| ✅ | **Verifierat på riktig bil (läsning / säkerhetskopia / dry-run)** | Verifierat live på BMW F48 (ENET): SVT för 20/20 styrdon, Golden Backup med 22× NCD, 54/54 telemetriavläsningar, SafetyGate; live-skrivning är nästa steg |
 | ☐ | **Online-backend för Secure Coding 2.0 (NCD 2.0)** | Kräver BMW:s officiella backend-token/signeringstjänst (inte tillgänglig offline) |
 
 ---
@@ -73,9 +73,9 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 | ✅ | **ABL-servicefunktioner (23 437 moduler)** | Sök, granska och kör ABL-procedurer i ISTA+ (`ista_service_functions_list`, `ista_abl_session`) |
 | ✅ | **Inbyggd EDIABAS 64-bit (`api64.dll`)** | Direkt jobbkörning via ENET, ICOM och en separat worker för **D-CAN (`EdiabasLib`)** (`ediabas_run_job`, `ediabas_clear_faults`) |
 | ✅ | **Tool32 BEST/2 offline-granskning** | Granska 1 433 `.prg`- och 433 `.grp`-filer (jobb, argument, resultat, tabeller) utan bil (`ediabas_sgbd_catalog`, `ediabas_sgbd_inspect_deep`) |
-| ✅ | **Live-telemetri, hälsorapport och köpbesiktning** | Live-telemetri från flera styrenheter, fullständig hälsorapport för fordonet och teknisk granskning inför köp (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
-| ✅ | **Zero-Write Web UI-cockpit (PL / EN / SV)** | Lokal live-panel på `127.0.0.1:8765`, styrenhetsmatris, SVG-visare och mätare (`bmw_ai_bridge.cli ui`) |
-| ✅ | **Verifierat på riktig bil (ENET: läsning / telemetri / säkerhetskopia)** | Verifierat live på BMW F48 (19/19 styrenheter, 88/88 telemetriavläsningar under körning, säkerhetskopia med 22× NCD); automatiska tester 79/79 godkända |
+| ✅ | **Live-telemetri, hälsorapport och köpbesiktning** | Live-telemetri från flera styrdon, fullständig hälsorapport för fordonet och teknisk granskning inför köp (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
+| ✅ | **Zero-Write Web UI-cockpit (PL / EN / SV)** | Lokal live-panel på `127.0.0.1:8765`, styrdonsmatris, SVG-visare och mätare (`bmw_ai_bridge.cli ui`) |
+| ✅ | **Verifierat på riktig bil (ENET: läsning / telemetri / säkerhetskopia)** | Verifierat live på BMW F48 (19/19 styrdon, 88/88 telemetriavläsningar under körning, säkerhetskopia med 22× NCD); automatiska tester 79/79 godkända |
 | ☐ | **Uppdelning i modulära mappar** | Uppdelning av monolitiska `server.py` och `EsysPsdzWorker.java` direkt efter livetesterna |
 
 ---
@@ -105,15 +105,15 @@ flowchart LR
 
 ## Så fungerar säkerheten
 
-Varje åtgärd som ändrar något i fordonet passerar flera oberoende **fail-closed**-skydd, utformade så att ingen styrenhet förstörs:
+Varje åtgärd som ändrar något i fordonet passerar flera oberoende **fail-closed**-skydd, utformade så att inget styrdon förstörs:
 
 | Lager | Skyddsmekanism |
 |---|---|
 | **1. `SafetyGate` (Python)** | Kräver uppmätt batterispänning (`>= 12.2 V` för kodning/service, `>= 13.2 V` för flashning/säkerhetslivscykel), **motorn avstängd (`RPM == 0`)** och **fordonet stillastående (`0 km/h`)** enligt färsk uppmätt telemetri. |
-| **2. DME/DDE-spärr (`0x12`/`0x13`)** | Motorstyrenheterna är **spärrade som standard av säkerhetsskäl** för kodning, flashning, FSC, EDIABAS och ABL. Spärren kan när som helst lyftas i `config/bridge.toml` (`[safety] protect_dme = false`) eller per anrop (`allow_dme_flash=True`). |
+| **2. DME/DDE-spärr (`0x12`/`0x13`)** | Motorstyrdonen är **spärrade som standard av säkerhetsskäl** för kodning, flashning, FSC, EDIABAS och ABL. Spärren kan när som helst lyftas i `config/bridge.toml` (`[safety] protect_dme = false`) eller per anrop (`allow_dme_flash=True`). |
 | **3. Golden Backup med SHA-256** | Kräver en aktuell, verifierad Golden Backup som matchar exakt samma VIN med 17 tecken före varje ändrande åtgärd. |
 | **4. Tvåstegs-`confirm_plan_hash`** | Varje skrivverktyg körs som standard med `dry_run=True` och utfärdar en kryptografisk `plan_hash` för engångsbruk, bunden till mål-VIN och artefakternas SHA-256-summor (förhindrar TOCTOU-manipulation). |
-| **5. `VehicleBusArbiter`** | En OS-mutex över processgränser hindrar E-Sys, ISTA+, EDIABAS och UI från att krocka på bussen; upptäcker externa BMW-appar (`E-Sys.exe`, `ISTAGUI.exe`, `Tool32`); **avbryter aldrig (`taskkill`) en pågående skrivning till en styrenhet**, utan låser i stället bussen i läget `UNKNOWN`. |
+| **5. `VehicleBusArbiter`** | En OS-mutex över processgränser hindrar E-Sys, ISTA+, EDIABAS och UI från att krocka på bussen; upptäcker externa BMW-appar (`E-Sys.exe`, `ISTAGUI.exe`, `Tool32`); **avbryter aldrig (`taskkill`) en pågående skrivning till ett styrdon**, utan låser i stället bussen i läget `UNKNOWN`. |
 | **6. Skydd i de inbyggda workerna** | C#-`WorkerSafetyGuard` verifierar **HMAC-SHA256**-token per process + strikta allowlistor för endast läsning; Java 11 kräver symmetrisk live-verifiering av VIN med 17 tecken, XXE-säker XML, atomära skrivningar och **RT-3 fail-closed BTLD-signering**. |
 | **7. Zero-Write Web UI** | Den lokala panelen på `127.0.0.1` har **inga endpoints för skrivning** och lämnar automatiskt över bussen så fort AI:n startar en åtgärd. |
 
@@ -122,7 +122,7 @@ Varje åtgärd som ändrar något i fordonet passerar flera oberoende **fail-clo
 ## Fordon som stöds och förinställningar
 
 - **Stöd för alla serier:** Täcker **258 chassikoder för BMW, MINI, Rolls-Royce och BMW Motorrad** i alla **23 PSdZ-`mainseries` (E / F / G / U / I / NA / MINI / RR / Motorrad)**.
-- **Universella förinställningar (alla serier):** Innehåller **32 universella serviceprocedurer i EDIABAS** (batteriregistrering, IBS-status, CBS, DPF/SCR för diesel, ACSM EDR m.m.) och **9 universella telemetriförinställningar** som använder BMW:s officiella `.grp`-routning (`g_motor`, `d_motor`, `g_kombi`, `g_cas`, `g_dsc`, `g_egs`), så att rätt `.prg` för styrenheten i din bil väljs automatiskt.
+- **Universella förinställningar (alla serier):** Innehåller **32 universella serviceprocedurer i EDIABAS** (batteriregistrering, IBS-status, CBS, DPF/SCR för diesel, ACSM EDR m.m.) och **9 universella telemetriförinställningar** som använder BMW:s officiella `.grp`-routning (`g_motor`, `d_motor`, `g_kombi`, `g_cas`, `g_dsc`, `g_egs`), så att rätt `.prg` för styrdonet i din bil väljs automatiskt.
 - **Modellspecifika exempel:** Innehåller även ett utökat paket för **BMW X1 F48 / UKL2** (43 serviceprocedurer, 5 telemetriförinställningar, 12 förinställningar för FDL-kodning) som referensmall.
 
 ---
@@ -204,7 +204,7 @@ Kör `bmw_ai_bridge.cli ui` och öppna `http://127.0.0.1:8765` för en arbetspan
 
 </details>
 
-- **Översikt:** Live-ström med AI-aktivitet, styrenhetsmatris och automatisk visning av AI-kontexten.
+- **Översikt:** Live-ström med AI-aktivitet, styrdonsmatris och automatisk visning av AI-kontexten.
 - **ISTA+ databas:** Omedelbart offlineuppslag av felkoder (DTC), reparationsanvisningar med zoombara bilder och interaktiva SVG-kopplingsscheman.
 - **Telemetri:** Mätare med endast läsning, två diagram i realtid, tidtagning 0–100 km/h, skrivbordssimulering och CSV-export.
 - **E-Sys offline:** SVT-träd, 23 sökbara Cheat Sheets i XML, OpenCAFDMap-bläddrare, visning av Golden Backups och FSC/SFA-ordlistor.
@@ -241,6 +241,6 @@ Projektet är licensierat under **[PolyForm Noncommercial License 1.0.0](LICENSE
 
 ## Ansvarsfriskrivning
 
-Programvaran tillhandahålls **"I BEFINTLIGT SKICK"** utan garantier av något slag. Fordonsdiagnos, FDL/VO-kodning och flashning av styrenheter innebär alltid en risk. Använd alltid ett stabiliserat spänningsaggregat för batteriet vid kodning eller flashning, kontrollera varje dry-run-plan innan du bekräftar den och använd verktyget helt på egen risk.
+Programvaran tillhandahålls **"I BEFINTLIGT SKICK"** utan garantier av något slag. Fordonsdiagnos, FDL/VO-kodning och flashning av styrdon innebär alltid en risk. Använd alltid ett stabiliserat spänningsaggregat för batteriet vid kodning eller flashning, kontrollera varje dry-run-plan innan du bekräftar den och använd verktyget helt på egen risk.
 
 <!-- Keywords: BMW MCP, ISTA MCP, ISTA+ MCP, E-Sys MCP, ESys MCP, EDIABAS MCP, Tool32 MCP, PSdZData MCP, BMW coding AI, BMW programming MCP, BMW diagnostics Model Context Protocol, FDL coding, VO coding, OpenCAFDMap, BMW kodning, BMW diagnos, BMW programmering -->
