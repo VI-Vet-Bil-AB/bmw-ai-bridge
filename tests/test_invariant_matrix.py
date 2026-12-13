@@ -181,7 +181,7 @@ def _ensure_esys_bat_for_dry_run(orch: ExecutionOrchestrator, tmp_path: Path) ->
         return
     stub_home = tmp_path / "stub_esys_home"
     stub_home.mkdir(parents=True, exist_ok=True)
-    (stub_home / "E-Sys.bat").write_text("@echo off\r\nexit /b 99\r\n", encoding="utf-8")
+    (stub_home / "E-Sys.bat").write_bytes(b"@echo off\r\nexit /b 99\r\n")
     orch.cfg.paths.esys_home = stub_home
 
 
@@ -2443,6 +2443,7 @@ def test_wave27_real_binary_happy_path_fixes(tmp_path: Path, monkeypatch: pytest
     assert was_staged is True and "vinLong" not in Path(staged_fa_p).read_text(encoding="utf-8")
 
     orch, tools, files = _make_isolated_env(tmp_path, monkeypatch)
+    real_esys_home = orch.cfg.paths.esys_home  # keep for the PSdZ jar probe below
     _ensure_esys_bat_for_dry_run(orch, tmp_path)
     try:
         # 6. Bug #13: BEV / manual (has_egs=False, speed=0.0) passes SafetyGate coding without confirm_vehicle_stationary_pn_brake
@@ -2595,7 +2596,7 @@ def test_wave27_real_binary_happy_path_fixes(tmp_path: Path, monkeypatch: pytest
             assert "FinalizeTestAction" in v_acts and v_acts.index("FinalizeTestAction") < v_acts.index("ZipResultAction"), v_acts
 
         # 15. Bug #4 live PSdZ FA.parseXML check: staged ECE FA parses cleanly in real PSdZ without C080!
-        esys_lib = orch.cfg.paths.esys_home / "lib"
+        esys_lib = real_esys_home / "lib"
         if (esys_lib / "PsdZ" / "psdz-api.jar").is_file() and shutil.which("javac") and shutil.which("java"):
             cp_dirs = sorted({str(j.parent) for j in esys_lib.rglob("*.jar")})
             cp = ";".join(f"{d}/*" for d in cp_dirs)
