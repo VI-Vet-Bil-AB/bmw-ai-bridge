@@ -180,7 +180,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 # Starta Zero-Write Web UI-cockpiten (http://127.0.0.1:8765)
 .\.venv\Scripts\python.exe -X utf8 -m bmw_ai_bridge.cli ui
 
-# Installera valfria dev/test-beroenden och kör hela den automatiska testsviten (77 tester)
+# Installera valfria dev/test-beroenden och kör hela den automatiska testsviten
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 .\.venv\Scripts\pytest.exe -q
 ```
