@@ -245,6 +245,12 @@
   // ------------------------------------------------------------------------
   // Topbar, AI Strip, ECU Matrix, MCP Stream & Safety Render
   // ------------------------------------------------------------------------
+  function showPollingPause(reasonPl) {
+    state.pollingYielded = true;
+    $("#yield-banner-text").textContent = L(reasonPl || "Odczyt live wstrzymany.", "Live read paused.", "Live-läsning pausad.");
+    $("#yield-banner").classList.remove("hidden");
+  }
+
   function applyStateSnapshot(st) {
     if (!st || !st.ok) return;
     state.latest = st;
@@ -296,9 +302,7 @@
 
     // AI-Priority Yield banner
     if (state.pollingActive && !shield.live_polling_allowed) {
-      state.pollingYielded = true;
-      $("#yield-banner-text").textContent = L(shield.reason_pl || "Odczyt live wstrzymany. AI przejęło magistralę.", "Live read paused. AI acquired the vehicle bus.", "Live-läsning pausad. AI har tagit över fordonsbussen.");
-      $("#yield-banner").classList.remove("hidden");
+      showPollingPause(shield.reason_pl);
     } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {
       state.pollingYielded = false;
       $("#yield-banner").classList.add("hidden");
@@ -1214,9 +1218,7 @@
     let pollStartMs = null;
     try {
       if (state.latest?.shield && !state.latest.shield.live_polling_allowed) {
-        state.pollingYielded = true;
-        $("#yield-banner-text").textContent = state.latest.shield.reason_pl;
-        $("#yield-banner").classList.remove("hidden");
+        showPollingPause(state.latest.shield.reason_pl);
         return;
       }
       pollStartMs = Date.now();
@@ -1231,9 +1233,7 @@
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
       if (data._http_status === 409 || data.error_code === "ERR_AI_PRIORITY_YIELD") {
-        state.pollingYielded = true;
-        $("#yield-banner-text").textContent = data.error || "AI przejęło magistralę. Odczyt live wstrzymany.";
-        $("#yield-banner").classList.remove("hidden");
+        showPollingPause(data.error);
         return;
       }
       if (!data.ok) {
