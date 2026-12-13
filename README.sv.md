@@ -164,7 +164,9 @@ cd bmw-ai-bridge
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-`setup.ps1` hittar automatiskt dina BMW-installationer, skapar `.venv`, kompilerar båda de inbyggda workerna (`BmwIstaBridge.exe` + `EsysPsdzWorker.class`), genererar `config/bridge.toml`, kör `bridge doctor` och skriver ut ett MCP-JSON-utdrag som är klart att klistra in i **Claude Desktop, Cursor, Antigravity eller Codex**.
+`setup.ps1` hittar automatiskt dina BMW-installationer, skapar `.venv`, kompilerar båda de inbyggda workerna (`BmwIstaBridge.exe` + `EsysPsdzWorker.class`), genererar `config/bridge.toml`, kör `bridge doctor` och skriver ut ett JSON-utdrag med `mcpServers` för **Claude Desktop, Cursor eller Antigravity**.
+
+**Codex** använder TOML. Lägg till avsnittet `[mcp_servers.bmw-ai-bridge]` i `~/.codex/config.toml`. Kopiera värdena för `command`, `args` och `cwd` (arbetskatalog) från utskriften till var sin rad under rubriken. Skriv `namn = värde` utan avslutande kommatecken och behåll hela listan i `args`.
 
 ### Användbara CLI-kommandon
 
