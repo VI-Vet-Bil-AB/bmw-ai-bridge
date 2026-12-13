@@ -76,6 +76,8 @@
       ["Rozwiązywanie skróconych nazw ('.') i mapowanie opcji FDL offline.", "Resolving trimmed names ('.') and mapping FDL options offline.", "Löser upp förkortade namn ('.') och mappar FDL-alternativ offline."],
       ["Gotowy. Oczekiwanie na polecenie MCP.", "Ready. Waiting for MCP command.", "Redo. Väntar på MCP-kommando."],
       ["Nasłuch strumienia MCP w trybie pasywnym.", "Passive MCP event stream monitor.", "Passiv avlyssning av MCP-händelseströmmen."],
+      ["Gotowy — AI w trybie czuwania (oczekiwanie na polecenie MCP)", "Ready — AI on standby, waiting for an MCP command.", "Redo — AI är i viloläge och väntar på ett MCP-kommando."],
+      ["Kokpit nasłuchuje strumienia MCP w trybie pasywnym Zero-Write.", "The cockpit listens to the MCP stream in passive Zero-Write mode.", "Panelen lyssnar på MCP-strömmen i passivt läge (Zero-Write)."],
     ];
     let out = raw;
     for (const [p, e, s] of map) {
