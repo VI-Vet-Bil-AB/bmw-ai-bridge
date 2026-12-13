@@ -1889,7 +1889,7 @@
       btn_search: "Sök",
       h1_telemetry: "Telemetri och parameterdiagram",
       lead_telemetry: "Endast läsning (EDIABAS Read-Only). Avläsningen pausas automatiskt när AI:n tar över fordonsbussen.",
-      btn_reset_peaks: "Nollställ maxvärden",
+      btn_reset_peaks: "Nollställ statistik",
       btn_export_csv: "Exportera CSV",
       btn_start_live: "Starta avläsning",
       btn_stop_live: "Stoppa avläsning",
