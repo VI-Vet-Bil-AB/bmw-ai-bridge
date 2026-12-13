@@ -1221,6 +1221,13 @@ table.grid-table tbody tr:hover td {
 /* ==========================================================================
    RESPONSIVE & REDUCED MOTION
    ========================================================================== */
+@media (min-width: 961px) and (max-width: 1700px) {
+  :root { --bar-h: 88px; }
+  .chrome-bar { flex-wrap: wrap; padding-block: 6px; row-gap: 6px; }
+  .vehicle-strip { order: 1; flex-basis: 100%; }
+  .v-cell { flex-grow: 1; justify-content: center; }
+}
+
 @media (max-width: 1220px) {
   .instrument-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .inst-cell { border-bottom: 1px solid var(--border); }
