@@ -10158,3 +10158,18 @@ def test_ui_narration_has_all_three_languages() -> None:
                     if tr["pl"]:
                         assert tr["en"] and tr["sv"], (tool, key)
                         assert not re.search(r"[ąćęłńśźżĄĆĘŁŃŚŹŻ]", tr["en"] + tr["sv"]), (tool, key, tr)
+
+
+def test_ui_live_state_legacy_file_keeps_persisted_narration(tmp_path):
+    import json as _json
+    from bmw_ai_bridge.ui_events import McpUiEventBus
+
+    bus = McpUiEventBus(tmp_path)
+    bus.state_file.write_text(
+        _json.dumps({"narration_pl": "Ostatnia operacja", "detail_pl": "Szczegóły"}),
+        encoding="utf-8",
+    )
+    state = bus.read_live_state()
+    assert state["narration_pl"] == "Ostatnia operacja"
+    assert "narration_i18n" not in state
+    assert "detail_i18n" not in state

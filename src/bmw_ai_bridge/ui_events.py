@@ -1045,6 +1045,11 @@ class McpUiEventBus:
                 data = json.loads(self.state_file.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     merged = {**default_state, **data}
+                    # State written before *_i18n existed: drop the standby
+                    # translations so the UI falls back to the persisted *_pl text.
+                    for _k in ("narration", "detail"):
+                        if f"{_k}_pl" in data and f"{_k}_i18n" not in data:
+                            merged.pop(f"{_k}_i18n", None)
                     now = time.time()
                     # Expire stale ai_active after 600s OR when all tracked active_by_pid processes are dead (#332)
                     raw_abp = merged.get("active_by_pid")
