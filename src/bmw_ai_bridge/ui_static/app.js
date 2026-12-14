@@ -1530,6 +1530,7 @@
   }
 
   function renderCheatSheets(cs) {
+    state.csLast = cs; // last shown result (incl. search), reused on language switch
     const el = $("#cs-list-container");
     if (cs && cs.ok === false) {
       el.innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${L("Błąd wyszukiwania Cheat Sheets:", "Cheat sheet search failed:", "Sökningen i cheat sheets misslyckades:")} ${esc(cs.error || L("niepoprawny filtr", "invalid filter", "ogiltigt filter"))}</p></div>`;
@@ -2161,7 +2162,7 @@
     if (state.esysData) {
       const d = state.esysData;
       renderSvtTree(d.latest_svt);
-      if (d.cheatsheets) renderCheatSheets(d.cheatsheets);
+      if (state.csLast || d.cheatsheets) renderCheatSheets(state.csLast || d.cheatsheets);
       renderOcm(d.opencafdmap);
       renderFilesList(d.backups || [], d.exports || []);
       renderDictionaries(d.dictionaries || {}, $("#dict-filter")?.value || "");
