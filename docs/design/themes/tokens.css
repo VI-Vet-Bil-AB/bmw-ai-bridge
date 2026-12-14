@@ -1,0 +1,212 @@
+/* bmw-ai-bridge cockpit: semantic theme tokens (design proposal, not wired into ui_static yet).
+ * Components use only these roles. A theme changes surfaces, text, accent, fonts and borders.
+ * State colours are locked per luminance mode and cannot be changed by a theme. */
+
+/* Neutral base: what the layout looks like with no brand. */
+:root,
+[data-theme="neutral"] {
+  --surface-frame: #000000;
+  --surface-1: #121212;
+  --surface-2: #1C1C1C;
+  --surface-3: #2A2A2A;
+  --line: #2E2E2E;
+  --line-strong: #6E6E6E;
+  --text-1: #F2F2F2;
+  --text-2: #B4B4B4;
+  --text-3: #8C8C8C;
+  --accent: #2563EB;
+  --on-accent: #FFFFFF;
+  --accent-text: #8FB4FF;
+  --font-display: "IBM Plex Sans Condensed","Arial Narrow",sans-serif;
+  --font-body: "IBM Plex Sans","Segoe UI",sans-serif;
+  --font-mono: "IBM Plex Mono",Consolas,monospace;
+  --font-size-base: 14px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* Locked state colours. Dark is DESIGN.md; light is darkened to keep AA on light surfaces. */
+:root,
+[data-mode="dark"] {
+  --state-pass: #45D483;
+  --state-pass-surface: #0D1F14;
+  --state-caution: #F5B942;
+  --state-caution-surface: #241B08;
+  --state-blocked: #F25C6E;
+  --state-blocked-surface: #1F0E11;
+  --state-info: #8FB4FF;
+  --state-info-surface: #0F1626;
+}
+
+[data-mode="light"] {
+  --state-pass: #12723C;
+  --state-pass-surface: #E5F3EA;
+  --state-caution: #8A5300;
+  --state-caution-surface: #FDF1D6;
+  --state-blocked: #B4182D;
+  --state-blocked-surface: #FBE7EA;
+  --state-info: #1F4FB8;
+  --state-info-surface: #E8EEFB;
+}
+
+/* VVB Workshop */
+[data-theme="vvb"] {
+  --surface-frame: #000000;
+  --surface-1: #121212;
+  --surface-2: #1C1C1C;
+  --surface-3: #2A2A2A;
+  --line: #2E2E2E;
+  --line-strong: #6E6E6E;
+  --text-1: #F2F2F2;
+  --text-2: #B4B4B4;
+  --text-3: #8C8C8C;
+  --accent: #E01F38;
+  --on-accent: #FFFFFF;
+  --accent-text: #F25C6E;
+  --font-display: "IBM Plex Sans Condensed","Arial Narrow",sans-serif;
+  --font-body: "IBM Plex Sans","Segoe UI",sans-serif;
+  --font-mono: "IBM Plex Mono",Consolas,monospace;
+  --font-size-base: 14px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* Daylight */
+[data-theme="daylight"] {
+  --surface-frame: #E9ECEF;
+  --surface-1: #FFFFFF;
+  --surface-2: #F3F5F7;
+  --surface-3: #E2E6EA;
+  --line: #D3D8DE;
+  --line-strong: #6B7480;
+  --text-1: #14171C;
+  --text-2: #3E4652;
+  --text-3: #5B6470;
+  --accent: #1D4ED8;
+  --on-accent: #FFFFFF;
+  --accent-text: #1D4ED8;
+  --font-display: "Atkinson Hyperlegible",sans-serif;
+  --font-body: "Atkinson Hyperlegible",sans-serif;
+  --font-mono: "JetBrains Mono",monospace;
+  --font-size-base: 15px;
+  --border-width: 1px;
+  color-scheme: light;
+}
+
+/* Graphite console */
+[data-theme="graphite"] {
+  --surface-frame: #0E0F11;
+  --surface-1: #16181B;
+  --surface-2: #1E2125;
+  --surface-3: #2A2E33;
+  --line: #2C3035;
+  --line-strong: #6A717A;
+  --text-1: #ECEEF0;
+  --text-2: #A9AFB6;
+  --text-3: #8A9199;
+  --accent: #E6E8EB;
+  --on-accent: #111315;
+  --accent-text: #E6E8EB;
+  --font-display: "Geist",sans-serif;
+  --font-body: "Geist",sans-serif;
+  --font-mono: "Geist Mono",monospace;
+  --font-size-base: 13px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* Pit wall */
+[data-theme="pitwall"] {
+  --surface-frame: #000000;
+  --surface-1: #0D0D0D;
+  --surface-2: #171717;
+  --surface-3: #242424;
+  --line: #2A2A2A;
+  --line-strong: #707070;
+  --text-1: #FFFFFF;
+  --text-2: #BDBDBD;
+  --text-3: #8F8F8F;
+  --accent: #32C5E0;
+  --on-accent: #00151A;
+  --accent-text: #32C5E0;
+  --font-display: "Barlow Condensed",sans-serif;
+  --font-body: "Barlow",sans-serif;
+  --font-mono: "JetBrains Mono",monospace;
+  --font-size-base: 14px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* High contrast */
+[data-theme="contrast"] {
+  --surface-frame: #000000;
+  --surface-1: #000000;
+  --surface-2: #111111;
+  --surface-3: #262626;
+  --line: #9A9A9A;
+  --line-strong: #D0D0D0;
+  --text-1: #FFFFFF;
+  --text-2: #E6E6E6;
+  --text-3: #CFCFCF;
+  --accent: #FFFFFF;
+  --on-accent: #000000;
+  --accent-text: #FFFFFF;
+  --font-display: "Atkinson Hyperlegible",sans-serif;
+  --font-body: "Atkinson Hyperlegible",sans-serif;
+  --font-mono: "JetBrains Mono",monospace;
+  --font-size-base: 16px;
+  --border-width: 2px;
+  color-scheme: dark;
+}
+
+/* Nordic steel */
+[data-theme="nordic"] {
+  --surface-frame: #0B1118;
+  --surface-1: #111A23;
+  --surface-2: #18232E;
+  --surface-3: #22303D;
+  --line: #263442;
+  --line-strong: #6C7F92;
+  --text-1: #E8EEF4;
+  --text-2: #AAB8C6;
+  --text-3: #8798AA;
+  --accent: #9DB8D0;
+  --on-accent: #0B1118;
+  --accent-text: #9DB8D0;
+  --font-display: "Public Sans",sans-serif;
+  --font-body: "Public Sans",sans-serif;
+  --font-mono: "IBM Plex Mono",monospace;
+  --font-size-base: 14px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* Night shift */
+[data-theme="night"] {
+  --surface-frame: #0C0B0A;
+  --surface-1: #151311;
+  --surface-2: #1D1A17;
+  --surface-3: #2A2622;
+  --line: #2E2A26;
+  --line-strong: #6F675E;
+  --text-1: #E4DED6;
+  --text-2: #B3ABA1;
+  --text-3: #8F877D;
+  --accent: #C9895A;
+  --on-accent: #140E09;
+  --accent-text: #D9A27A;
+  --font-display: "IBM Plex Sans Condensed",sans-serif;
+  --font-body: "IBM Plex Sans",sans-serif;
+  --font-mono: "IBM Plex Mono",monospace;
+  --font-size-base: 14px;
+  --border-width: 1px;
+  color-scheme: dark;
+}
+
+/* Layout and density axes, independent of palette. */
+[data-density="compact"] { --space-unit: 6px; --row-height: 32px; }
+[data-density="comfortable"] { --space-unit: 8px; --row-height: 40px; }
+[data-layout="strip"] { --safety-strip-height: 112px; }
+[data-layout="console"] { --safety-strip-height: 56px; }
+[data-layout="annunciator"] { --safety-strip-height: 132px; }
+[data-strip-size="xl"] { --safety-readout-size: 48px; }
