@@ -628,7 +628,7 @@
     const extState = arb.external_bus_state?.state || "clear";
     const arbRows = [
       [L("Tarcza priorytetu AI", "AI priority shield", "AI-prioritetsskydd"), shield.shield_state || "–"],
-      [L("Posiadacz magistrali", "Bus lock owner", "Bussens låsägare"), holder || L("brak (wolna)", "none (free)", "ingen (ledig)")],
+      [L("Posiadacz magistrali", "Bus lock owner", "Bussens låsägare"), holder || (esysOpen ? "esys_server" : (shState === "CLEAR" && !arb.locked ? L("brak (wolna)", "none (free)", "ingen (ledig)") : "–"))],
       [L("Sesja E-Sys Server", "E-Sys Server session", "E-Sys Server-session"), esysOpen ? L("Aktywna", "Open", "Öppen") : L("Zamknięta", "Closed", "Stängd")],
       [L("Zewnętrzne procesy BMW", "External BMW processes", "Externa BMW-processer"), extProcs.length ? extProcs.join(", ") : extState],
       [L("Blokada unresolved", "Unresolved latch", "Olöst spärr"), unres.active ? `${L("Aktywna", "Active", "Aktiv")} (${unres.operation || L("nieznana", "unknown", "okänd")})` : L("Brak", "None", "Ingen")],
