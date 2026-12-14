@@ -65,6 +65,11 @@
     return state.lang === "en" ? en : pl;
   }
 
+  // Generated label that applyUiLang can relabel in place (keeps results and open documents).
+  function Lspan(pl, en, sv) {
+    return `<span data-l3-pl="${esc(pl)}" data-l3-en="${esc(en)}" data-l3-sv="${esc(sv ?? en)}">${esc(L(pl, en, sv))}</span>`;
+  }
+
   function localizeNarration(plText, toolName) {
     if (state.lang !== "en" && state.lang !== "sv") return cleanUiCopy(plText || "");
     const raw = cleanUiCopy(plText || "");
@@ -700,7 +705,7 @@
       `).join("");
     }
     if (docs.length) {
-      html += `<h3>${L("Powiązane dokumenty i procedury", "Related documents and procedures", "Relaterade dokument och procedurer")} (${docs.length})</h3>`;
+      html += `<h3>${Lspan("Powiązane dokumenty i procedury", "Related documents and procedures", "Relaterade dokument och procedurer")} (${docs.length})</h3>`;
       html += docs.slice(0, compact ? 8 : 30).map((d) => renderIstaDocRow(d, false, 170)).join("");
     }
     if (!html) {
@@ -875,7 +880,7 @@
       wireDocOpenClicks(listEl);
       setIstaTitle(["Błąd DTC", "DTC", "Felkod"], ` ${q.toUpperCase()}`);
       viewerEl.innerHTML = docs.length
-        ? `<div class="empty-box"><p>${L("Znalezione dokumenty:", "Documents found:", "Hittade dokument:")} ${docs.length}. ${L("Wybierz wpis po lewej, aby otworzyć instrukcję naprawy i ilustracje.", "Pick an entry on the left to open the repair instruction and illustrations.", "Välj en post till vänster för att öppna reparationsanvisningen och illustrationerna.")}</p></div>`
+        ? `<div class="empty-box"><p>${Lspan("Znalezione dokumenty:", "Documents found:", "Hittade dokument:")} ${docs.length}. ${Lspan("Wybierz wpis po lewej, aby otworzyć instrukcję naprawy i ilustracje.", "Pick an entry on the left to open the repair instruction and illustrations.", "Välj en post till vänster för att öppna reparationsanvisningen och illustrationerna.")}</p></div>`
         : buildFaultHtml(data, false);
       return;
     }
@@ -2161,6 +2166,7 @@
     }
     if (state.latest) applyStateSnapshot(state.latest);
     if (state.istaTitle?.labels) setIstaTitle(state.istaTitle.labels, state.istaTitle.suffix);
+    $$("[data-l3-pl]").forEach((el) => { el.textContent = el.dataset[`l3${eff === "sv" ? "Sv" : eff === "en" ? "En" : "Pl"}`]; });
     // Relabel preset groups in place; the selected preset is kept.
     $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
     if (state.esysData) {
