@@ -136,7 +136,7 @@ html, body {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--selection-bg, color-mix(in srgb, var(--accent) 42%, transparent));
   color: var(--fg-primary);
 }
 
@@ -168,7 +168,7 @@ input, select, textarea {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg-chrome); }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover, var(--accent)); }
 
 /* ==========================================================================
    TOP INSTRUMENT CHROME BAR
@@ -322,6 +322,7 @@ input, select, textarea {
 .seg-btn.active {
   background: var(--selected-bg);
   color: var(--selected-fg);
+  border-color: var(--selected-border, transparent);
 }
 
 /* YIELD BANNER */
@@ -664,6 +665,8 @@ h3 {
   border-color: var(--danger);
   background: var(--danger-tint);
 }
+/* Opaque badge so its contrast does not depend on the tinted strip behind it. */
+.ai-strip.is-danger .tag-danger { background: var(--danger-surface, var(--danger-tint)); }
 
 .ai-strip-main {
   display: flex;
@@ -727,7 +730,7 @@ h3 {
 .dot-danger { background: var(--danger); }
 .dot-idle { background: var(--border-strong); }
 
-.line-solid-violet { width: 16px; height: 2px; background: var(--accent-hi); display: inline-block; }
+.line-solid-violet { width: 16px; height: 2px; background: var(--chart-rpm, var(--accent-hi)); display: inline-block; }
 .line-dashed-cyan { width: 16px; height: 0; border-top: 2px dashed var(--cyan); display: inline-block; }
 .line-dashed-amber { width: 16px; height: 0; border-top: 2px dashed var(--warn); display: inline-block; }
 .line-dotted-ok { width: 16px; height: 0; border-top: 2px dotted var(--ok); display: inline-block; }
@@ -879,6 +882,7 @@ h3 {
 .list-row:last-child { border-bottom: none; }
 .list-row:hover { background: var(--bg-elevated); }
 .list-row.selected { background: var(--accent-tint); }
+.list-row.selected .list-row-sub { color: var(--fg-secondary); }
 
 .list-row-title {
   display: flex;
@@ -1339,6 +1343,7 @@ table.grid-table tbody tr:hover td {
   --ok: #45D483;
   --warn: #F5B942;
   --danger: #F25C6E;
+  --danger-surface: #1F0E11;
   --cyan: #8FB4FF;
 }
 
@@ -1347,6 +1352,7 @@ table.grid-table tbody tr:hover td {
   --ok: #12723C;
   --warn: #8A5300;
   --danger: #B4182D;
+  --danger-surface: #FBE7EA;
   --cyan: #1F4FB8;
 }
 
@@ -1368,6 +1374,7 @@ table.grid-table tbody tr:hover td {
 
 /* Neutral base */
 [data-theme="neutral"] {
+  --chart-rpm: #E6E8EB;
   --bg-canvas: #000000;
   --bg-surface: #121212;
   --bg-elevated: #1C1C1C;
@@ -1384,6 +1391,7 @@ table.grid-table tbody tr:hover td {
 
 /* Daylight */
 [data-theme="daylight"] {
+  --chart-rpm: #1F2328;
   --bg-canvas: #E9ECEF;
   --bg-surface: #FFFFFF;
   --bg-elevated: #F3F5F7;
@@ -1448,6 +1456,7 @@ table.grid-table tbody tr:hover td {
 
 /* Nordic steel */
 [data-theme="nordic"] {
+  --chart-rpm: #E6E8EB;
   --bg-canvas: #0B1118;
   --bg-surface: #111A23;
   --bg-elevated: #18232E;
@@ -1486,6 +1495,9 @@ table.grid-table tbody tr:hover td {
   --selected-bg: #2A2A2A;
   --selected-fg: #F2F2F2;
   --accent-tint: rgba(242, 242, 242, 0.08);
+  --selected-border: #8A8A8A;
+  --selection-bg: #4A4A4A;
+  --scroll-thumb-hover: #8A8A8A;
 }
 
 /* Swatch for the original workbench look in the Appearance panel. */

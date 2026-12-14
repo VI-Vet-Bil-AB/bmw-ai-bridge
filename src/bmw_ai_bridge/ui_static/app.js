@@ -174,6 +174,7 @@
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.querySelector("dialog[open]")) return; // keep shortcuts out of modal dialogs
     const idx = Number(e.key) - 1;
     if (idx >= 0 && idx < TAB_ORDER.length) {
       switchTab(TAB_ORDER[idx]);
@@ -1033,6 +1034,7 @@
       canvas.height = h * dpr;
     }
     const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
@@ -1116,7 +1118,7 @@
   }
 
   function drawAllCharts() {
-    const cAccent = cssVar("--accent-hi", "#a78bfa");
+    const cAccent = cssVar("--chart-rpm", "") || cssVar("--accent-hi", "#a78bfa");
     const cInfo = cssVar("--cyan", "#38bdf8");
     drawChart("chart-speed-rpm", [
       { key: "rpm",   min: 0, max: 7500, color: cAccent, unit: "rpm",  dash: [] },
@@ -1994,7 +1996,7 @@
     vvb: "dark", neutral: "dark", daylight: "light", graphite: "dark",
     pitwall: "dark", contrast: "dark", nordic: "dark", night: "dark",
   };
-  function applyUiTheme(theme) {
+  function applyUiTheme(theme, redraw = true) {
     const eff = Object.prototype.hasOwnProperty.call(UI_THEMES, theme) ? theme : "default";
     const root = document.documentElement;
     if (eff === "default") {
@@ -2006,7 +2008,7 @@
     }
     try { localStorage.setItem("bmw_bridge_theme", eff); } catch (_) {}
     $$('input[name="ui-theme"]').forEach((r) => { r.checked = r.value === eff; });
-    drawAllCharts();
+    if (redraw) drawAllCharts();
   }
   const appearanceDialog = $("#appearance-dialog");
   $("#btn-appearance")?.addEventListener("click", () => appearanceDialog?.showModal());
@@ -2017,7 +2019,7 @@
   async function boot() {
     let savedTheme = "default";
     try { savedTheme = localStorage.getItem("bmw_bridge_theme") || "default"; } catch (_) {}
-    applyUiTheme(savedTheme);
+    applyUiTheme(savedTheme, false); // charts are drawn after the first /api/state snapshot
     let savedLang = "pl";
     try { savedLang = localStorage.getItem("bmw_bridge_lang") || "pl"; } catch (_) {}
     applyUiLang(savedLang);
