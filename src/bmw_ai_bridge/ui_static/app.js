@@ -750,12 +750,12 @@
   async function openIstaDocument(docId, sourceDb = "") {
     const gen = (state.istaViewGen = (state.istaViewGen || 0) + 1);
     $("#svg-controls").classList.add("hidden");
-    $("#ista-doc-title").textContent = `${L("Wczytywanie", "Loading", "Läser in")} ${docId}...`;
+    setIstaTitle(["Wczytywanie", "Loading", "Läser in"], ` ${docId}...`);
     $("#ista-viewer-body").innerHTML = `<div class="empty-box"><p>${L("Pobieranie dokumentu i eksportowanie ilustracji z ISTA+ SQLite...", "Fetching the document and exporting illustrations from ISTA+ SQLite...", "Hämtar dokumentet och exporterar illustrationer från ISTA+ SQLite...")}</p></div>`;
     const qs = sourceDb ? `?source_db=${encodeURIComponent(sourceDb)}` : "";
     const data = await fetchJson(`/api/ista/document/${encodeURIComponent(docId)}${qs}`);
     if (gen !== state.istaViewGen) return;
-    $("#ista-doc-title").textContent = data.title || `Dokument ${docId}`;
+    if (data.title) setIstaTitle(null, data.title); else setIstaTitle(["Dokument", "Document", "Dokument"], ` ${docId}`);
     $("#ista-viewer-body").innerHTML = buildDocumentHtml(data);
     wireMediaClicks($("#ista-viewer-body"));
   }
@@ -796,12 +796,12 @@
 
   async function openIstaWiring(docId, sourceDb = "") {
     const gen = (state.istaViewGen = (state.istaViewGen || 0) + 1);
-    $("#ista-doc-title").textContent = `${L("Wczytywanie schematu", "Loading wiring diagram", "Läser in kopplingsschema")} ${docId}...`;
+    setIstaTitle(["Wczytywanie schematu", "Loading wiring diagram", "Läser in kopplingsschema"], ` ${docId}...`);
     $("#ista-viewer-body").innerHTML = `<div class="empty-box"><p>${L("Eksportowanie schematu elektrycznego SSP...", "Exporting SSP wiring diagram...", "Exporterar SSP-kopplingsschema...")}</p></div>`;
     const qs = sourceDb ? `?source_db=${encodeURIComponent(sourceDb)}` : "";
     const data = await fetchJson(`/api/ista/wiring/${encodeURIComponent(docId)}${qs}`);
     if (gen !== state.istaViewGen) return;
-    $("#ista-doc-title").textContent = data.title || `Schemat ${docId}`;
+    if (data.title) setIstaTitle(null, data.title); else setIstaTitle(["Schemat", "Wiring diagram", "Kopplingsschema"], ` ${docId}`);
     if (data.ok && data.svg_url) {
       $("#svg-controls").classList.remove("hidden");
       state.svgDragging = false;
@@ -830,6 +830,12 @@
     }
   }
 
+  // ISTA viewer title: keep the label parts so a language switch can redraw it.
+  function setIstaTitle(labels, suffix = "") {
+    state.istaTitle = { labels, suffix };
+    $("#ista-doc-title").textContent = labels ? `${L(...labels)}${suffix}` : suffix;
+  }
+
   async function runIstaSearch() {
     const mode = $("#ista-mode").value;
     const q = ($("#ista-query").value || "").trim();
@@ -848,7 +854,7 @@
       const tci = data.type_code_info || {};
       $("#ista-results-count").textContent = data.ok ? "1" : "0";
       listEl.innerHTML = `<button class="list-row selected" type="button"><span class="list-row-title mono">${esc(q.toUpperCase())}</span><span class="list-row-sub">${esc(`${tci.chassis || ""} ${tci.model || data.manufacturer || ""}`.trim())}</span></button>`;
-      $("#ista-doc-title").textContent = `${L("Dekoder VIN", "VIN decoder", "VIN-avkodare")} ${q.toUpperCase()}`;
+      setIstaTitle(["Dekoder VIN", "VIN decoder", "VIN-avkodare"], ` ${q.toUpperCase()}`);
       const flat = { ...data, ...tci };
       const rows = Object.entries(flat).filter(([k, v]) => k !== "ok" && v !== null && v !== "" && typeof v !== "object");
       viewerEl.innerHTML = renderKvTable(rows);
@@ -867,7 +873,7 @@
       $("#ista-results-count").textContent = String(docs.length || (data.fault_matches || []).length);
       listEl.innerHTML = buildFaultHtml(data, false);
       wireDocOpenClicks(listEl);
-      $("#ista-doc-title").textContent = `${L("Błąd DTC", "DTC", "Felkod")} ${q.toUpperCase()}`;
+      setIstaTitle(["Błąd DTC", "DTC", "Felkod"], ` ${q.toUpperCase()}`);
       viewerEl.innerHTML = docs.length
         ? `<div class="empty-box"><p>${L("Znalezione dokumenty:", "Documents found:", "Hittade dokument:")} ${docs.length}. ${L("Wybierz wpis po lewej, aby otworzyć instrukcję naprawy i ilustracje.", "Pick an entry on the left to open the repair instruction and illustrations.", "Välj en post till vänster för att öppna reparationsanvisningen och illustrationerna.")}</p></div>`
         : buildFaultHtml(data, false);
@@ -906,7 +912,7 @@
         </button>
       `).join("");
       wireDocOpenClicks(listEl);
-      $("#ista-doc-title").textContent = `${L("Momenty dokręcania", "Tightening torques", "Åtdragningsmoment")} (${q})`;
+      setIstaTitle(["Momenty dokręcania", "Tightening torques", "Åtdragningsmoment"], ` (${q})`);
       viewerEl.innerHTML = `<div class="empty-box"><p>${L("Wybierz wpis po lewej, aby wyświetlić pełny dokument z momentami i ilustracjami.", "Pick an entry on the left to show the full document with torques and illustrations.", "Välj en post till vänster för att visa hela dokumentet med moment och illustrationer.")}</p></div>`;
       return;
     }
@@ -2157,6 +2163,7 @@
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
     }
     if (state.latest) applyStateSnapshot(state.latest);
+    if (state.istaTitle?.labels) setIstaTitle(state.istaTitle.labels, state.istaTitle.suffix);
     // Relabel preset groups in place; the selected preset is kept.
     $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
     if (state.esysData) {
