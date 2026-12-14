@@ -1288,8 +1288,9 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
-      if (data._http_status === 409 || data.error_code === "ERR_AI_PRIORITY_YIELD") {
-        showPollingPause(data.shield || data.error);
+      if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
+        const blocked = data.shield && data.shield.live_polling_allowed === false;
+        showPollingPause(blocked ? data.shield : data.error);
         return;
       }
       if (!data.ok) {

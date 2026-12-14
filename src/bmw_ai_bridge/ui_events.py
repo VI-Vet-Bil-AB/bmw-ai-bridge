@@ -280,8 +280,17 @@ def narrate_mcp_event(
         if mode in ("save_name", "delete_name"):
             phase = "REVERSE_ENG"
             badge = "RE / OCM"
-            title = _tr(f"Zapisywanie odkrytej nazwy CAFD w OpenCAFDMap ({kw.get('caf_id') or ''})", f"Saving discovered CAFD name in OpenCAFDMap ({kw.get('caf_id') or ''})", f"Sparar upptäckt CAFD-namn i OpenCAFDMap ({kw.get('caf_id') or ''})")
+            cid = kw.get('caf_id') or ''
+            if mode == "delete_name":
+                title = _tr(f"Usuwanie nazwy CAFD z OpenCAFDMap ({cid})", f"Removing CAFD name from OpenCAFDMap ({cid})", f"Tar bort CAFD-namn från OpenCAFDMap ({cid})")
+            else:
+                title = _tr(f"Zapisywanie odkrytej nazwy CAFD w OpenCAFDMap ({cid})", f"Saving discovered CAFD name in OpenCAFDMap ({cid})", f"Sparar upptäckt CAFD-namn i OpenCAFDMap ({cid})")
             detail = _tr("Aktualizacja lokalnej bazy reverse-engineering my_names.tsv.", "Updating the local reverse-engineering database my_names.tsv.", "Uppdaterar den lokala reverse engineering-databasen my_names.tsv.")
+        elif mode == "read_ncd_live" and dry_run is False:
+            phase = "CODING_RESEARCH"
+            badge = "LIVE READ"
+            title = _tr(f"Odczyt NCD na żywo z pojazdu ({ecu or 'CAFD'})", f"Reading NCD live from the vehicle ({ecu or 'CAFD'})", f"Läser NCD live från fordonet ({ecu or 'CAFD'})")
+            detail = _tr("Aktywny odczyt z magistrali pojazdu (bez zapisu).", "Active read on the vehicle bus (no write).", "Aktiv avläsning på fordonets buss (ingen skrivning).")
         else:
             phase = "CODING_RESEARCH"
             badge = "E-SYS"
@@ -293,9 +302,15 @@ def narrate_mcp_event(
         if kw.get("search_cheatsheets"):
             title = _tr(f"Przeszukiwanie Cheat Sheetów FDL («{_short_val(kw.get('search_cheatsheets'))}»)", f"Searching FDL cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)", f"Söker i FDL-cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)")
             detail = _tr("Dopasowywanie gotowych kodowań z 23 plików XML.", "Matching ready-made codings from 23 XML files.", "Matchar färdiga kodningar från 23 XML-filer.")
+        elif str(kw.get("delete_cheat_id") or "").strip():
+            title = _tr(f"Usuwanie wpisu Cheat Sheet ({_short_val(kw.get('delete_cheat_id'))})", f"Removing cheat sheet entry ({_short_val(kw.get('delete_cheat_id'))})", f"Tar bort cheat sheet-post ({_short_val(kw.get('delete_cheat_id'))})")
+            detail = _tr("Usuwanie wpisu z lokalnego katalogu XML (bez pojazdu).", "Removing an entry from the local XML catalog (no vehicle).", "Tar bort en post ur den lokala XML-katalogen (inget fordon).")
+        elif kw.get("list_cheatsheets"):
+            title = _tr("Lista Cheat Sheetów FDL", "Listing FDL cheat sheets", "Listar FDL-cheat sheets")
+            detail = _tr("Przegląd lokalnego katalogu XML (bez pojazdu).", "Browsing the local XML catalog (no vehicle).", "Bläddrar i den lokala XML-katalogen (inget fordon).")
         elif kw.get("save_cheatsheet"):
-            title = _tr("Zapisywanie zweryfikowanego kodu FDL (+ [UNDO]) do Cheat Sheet XML", "Saving verified FDL code (+ [UNDO]) to cheat sheet XML", "Sparar verifierad FDL-kod (+ [UNDO]) i cheat sheet-XML")
-            detail = _tr("Tworzenie trwałego przepisu kodowania zweryfikowanego przez PSdZ.", "Creating a persistent coding recipe verified by PSdZ.", "Skapar ett beständigt kodningsrecept verifierat av PSdZ.")
+            title = _tr("Zapisywanie kodu FDL do Cheat Sheet XML", "Saving FDL code to cheat sheet XML", "Sparar FDL-kod i cheat sheet-XML")
+            detail = _tr("Tworzenie trwałego przepisu kodowania (walidacja PSdZ i [UNDO] zależą od wyniku).", "Creating a persistent coding recipe (PSdZ validation and [UNDO] depend on the result).", "Skapar ett beständigt kodningsrecept (PSdZ-validering och [UNDO] beror på resultatet).")
         else:
             title = _tr(f"Patchowanie pliku NCD offline ({ecu or 'CAFD'})", f"Patching NCD file offline ({ecu or 'CAFD'})", f"Patchar NCD-fil offline ({ecu or 'CAFD'})")
             detail = _tr("Podgląd / generowanie zmodyfikowanego pliku NCD bez zapisu do auta.", "Previewing / generating a modified NCD file without writing to the vehicle.", "Förhandsgranskar / genererar en ändrad NCD-fil utan att skriva till fordonet.")
@@ -421,6 +436,12 @@ def narrate_mcp_event(
             "esys_secure_diagnostics": _tr(f"Diagnostyka Secure Feature Activation / SFA ({kw.get('action') or 'status'})", f"Secure Feature Activation / SFA diagnostics ({kw.get('action') or 'status'})", f"Diagnostik för Secure Feature Activation / SFA ({kw.get('action') or 'status'})"),
         }
         title = labels_e[t]
+        idr = str(kw.get("idr_mode") or "").strip().lower()
+        if t == "esys_svt_tal_calculate" and idr:
+            if idr.startswith("backup"):
+                title = _tr(f"Kopia zapasowa IDR ({idr})", f"IDR backup ({idr})", f"IDR-säkerhetskopia ({idr})")
+            else:
+                title = _tr(f"Przywracanie IDR ({idr})", f"IDR restore ({idr})", f"IDR-återställning ({idr})")
         detail = _tr("Operacja E-Sys / PSdZData.", "E-Sys / PSdZData operation.", "E-Sys / PSdZData-åtgärd.")
     elif t == "ediabas_live_telemetry":
         phase = "TELEMETRY"
@@ -453,9 +474,9 @@ def narrate_mcp_event(
             severity = "danger"
             badge = "BUS LATCHED"
             title = _tr(
-                f"⛔ ZATRZYMANIE: {title['pl']} — nieznany stan operacji!",
-                f"⛔ STOPPED: {title['en']}. Operation state unknown!",
-                f"⛔ STOPP: {title['sv']}. Okänt läge för åtgärden!",
+                f"⛔ MAGISTRALA ZABLOKOWANA: {title['pl']} — nieznany stan operacji!",
+                f"⛔ BUS LATCHED: {title['en']}. Operation state unknown!",
+                f"⛔ BUSS SPÄRRAD: {title['sv']}. Okänt läge för åtgärden!",
             )
             err = res.get("error")
             detail = _tr_same(str(err)) if err else _tr(
@@ -1147,6 +1168,15 @@ def check_ai_priority_shield(
     ext = arb_st.get("external_bus_state")
     if isinstance(ext, dict) and str(ext.get("state") or "").strip().lower() != "clear":
         procs_list = ", ".join(ext.get("processes") or [])
+        if not procs_list and str(ext.get("state") or "").strip().lower() == "unknown":
+            unk_pl = "Nie można zweryfikować procesów zewnętrznych narzędzi BMW — UI wstrzymało polling."
+            return {
+                "live_polling_allowed": False,
+                "shield_state": "EXTERNAL_BMW_TOOL",
+                "reason_pl": unk_pl,
+                "reason_i18n": _tr(unk_pl, "Could not verify external BMW tool processes. The UI paused polling.", "Kunde inte kontrollera externa BMW-verktyg. Panelen pausade avläsningen."),
+                "cooldown_remaining_s": 0.0,
+            }
         procs = procs_list or "zewnętrzne narzędzie BMW"
         procs_en = procs_list or "external BMW tool"
         procs_sv = procs_list or "externt BMW-verktyg"

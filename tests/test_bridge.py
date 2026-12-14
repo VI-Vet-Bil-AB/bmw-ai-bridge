@@ -10171,5 +10171,53 @@ def test_ui_live_state_legacy_file_keeps_persisted_narration(tmp_path):
     )
     state = bus.read_live_state()
     assert state["narration_pl"] == "Ostatnia operacja"
+    assert state["detail_pl"] == "Szczegóły"
     assert "narration_i18n" not in state
     assert "detail_i18n" not in state
+
+
+def test_ui_live_state_persists_translations_round_trip(tmp_path):
+    from bmw_ai_bridge.ui_events import McpUiEventBus
+
+    bus = McpUiEventBus(tmp_path)
+    cid = bus.on_tool_start("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"})
+    bus.on_tool_end(cid, "ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
+    state = McpUiEventBus(tmp_path).read_live_state()
+    for key in ("narration", "detail"):
+        tr = state[f"{key}_i18n"]
+        assert tr["pl"] == state[f"{key}_pl"]
+        assert "EDIABAS" in tr["en"] or key == "detail"
+        assert tr["en"] and tr["sv"]
+
+
+def test_ui_narration_mode_specific_wording() -> None:
+    from bmw_ai_bridge.ui_events import narrate_mcp_event
+
+    def en(tool, kw, res=None):
+        n = narrate_mcp_event(tool, kw, stage="end" if res else "start", result=res, duration_ms=1500)
+        return n["title_i18n"]["en"], n["detail_i18n"]["en"]
+
+    assert en("esys_cafd_inspect_search", {"mode": "delete_name", "caf_id": "000017BE"})[0].startswith("Removing")
+    assert en("esys_cafd_inspect_search", {"mode": "save_name", "caf_id": "000017BE"})[0].startswith("Saving")
+    assert "live" in en("esys_cafd_inspect_search", {"mode": "read_ncd_live", "dry_run": False})[0]
+    assert "offline" in en("esys_cafd_inspect_search", {"mode": "read_ncd_live", "dry_run": True})[1]
+    assert en("esys_fdl_patch_ncd", {"delete_cheat_id": "X1"})[0].startswith("Removing")
+    assert en("esys_fdl_patch_ncd", {"list_cheatsheets": True})[0].startswith("Listing")
+    assert "verified" not in en("esys_fdl_patch_ncd", {"save_cheatsheet": True})[0]
+    assert "restore" in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "dry_run": False})[0]
+    assert "backup" in en("esys_svt_tal_calculate", {"idr_mode": "backup_live", "dry_run": False})[0]
+    assert en("esys_fdl_patch_ncd", {}, {"ok": False, "bus_latched_unresolved": True})[0].startswith("⛔ BUS LATCHED")
+    title, detail = en("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
+    assert "EDIABAS" in title and detail
+
+
+def test_ui_shield_unknown_external_state_is_not_reported_as_detected() -> None:
+    from bmw_ai_bridge.ui_events import check_ai_priority_shield
+
+    sh = check_ai_priority_shield(
+        None, None, None,
+        arbiter_status={"external_bus_state": {"state": "unknown", "processes": []}, "unresolved_operation": {"active": False}},
+        live_state={},
+    )
+    assert sh["live_polling_allowed"] is False
+    assert "verify" in sh["reason_i18n"]["en"]
