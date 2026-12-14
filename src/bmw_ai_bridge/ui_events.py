@@ -446,7 +446,7 @@ def narrate_mcp_event(
                 title = _tr(f"Przywracanie IDR ({idr})", f"IDR restore ({idr})", f"IDR-återställning ({idr})")
             if idr.endswith("_live") and dry_run is not False:
                 badge = "DRY-RUN"
-                title = {k: v + sfx for (k, v), sfx in zip(title.items(), (" — podgląd", ". Preview", ". Förhandsgranskning"))}
+                title = _tr(title["pl"] + " — podgląd", title["en"] + ". Preview", title["sv"] + ". Förhandsgranskning")
         detail = _tr("Operacja E-Sys / PSdZData.", "E-Sys / PSdZData operation.", "E-Sys / PSdZData-åtgärd.")
     elif t == "ediabas_live_telemetry":
         phase = "TELEMETRY"

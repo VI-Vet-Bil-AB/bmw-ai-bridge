@@ -10208,8 +10208,12 @@ def test_ui_narration_mode_specific_wording() -> None:
     assert "verified" not in en("esys_fdl_patch_ncd", {"save_cheatsheet": True})[0]
     assert "restore" in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "dry_run": False})[0]
     assert "backup" in en("esys_svt_tal_calculate", {"idr_mode": "backup_live", "dry_run": False})[0]
-    assert en("esys_svt_tal_calculate", {"idr_mode": "restore_live"})[0].endswith("Preview")
-    assert "IDR" not in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "svt_action": "describe", "dry_run": False})[0]
+    prev = narrate_mcp_event("esys_svt_tal_calculate", {"idr_mode": "restore_live"}, stage="start")
+    assert prev["title_i18n"]["en"].endswith("Preview") and prev["badge"] == "DRY-RUN"
+    for act in ("describe", "edit"):
+        n = narrate_mcp_event("esys_svt_tal_calculate", {"idr_mode": "restore_live", "svt_action": act, "dry_run": False}, stage="start")
+        assert "IDR" not in n["title_i18n"]["en"]
+        assert n["phase"] == "CODING_PREP" and n["badge"] != "LIVE WRITE"
     assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "delete_cheat_id": "X1"})[0].startswith("Saving")
     assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "list_cheatsheets": True})[0].startswith("Saving")
     assert en("esys_fdl_patch_ncd", {"delete_cheat_id": "X1", "list_cheatsheets": True})[0].startswith("Removing")
