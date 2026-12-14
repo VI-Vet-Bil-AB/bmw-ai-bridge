@@ -77,9 +77,18 @@
       ["Gotowy. Oczekiwanie na polecenie MCP.", "Ready. Waiting for MCP command.", "Redo. Väntar på MCP-kommando."],
       ["Nasłuch strumienia MCP w trybie pasywnym.", "Passive MCP event stream monitor.", "Passiv avlyssning av MCP-händelseströmmen."],
       ["Gotowy — AI w trybie czuwania (oczekiwanie na polecenie MCP)", "Ready — AI on standby, waiting for an MCP command.", "Redo — AI är i viloläge och väntar på ett MCP-kommando."],
+      ["Magistrala została trwale zablokowana do czasu weryfikacji operatora.", "The bus is latched until an operator verifies it.", "Bussen är spärrad tills en operatör har verifierat den."],
+      ["Operacja zakończyła się błędem.", "The operation ended with an error.", "Operationen avslutades med ett fel."],
       ["Kokpit nasłuchuje strumienia MCP w trybie pasywnym Zero-Write.", "The cockpit listens to the MCP stream in passive Zero-Write mode.", "Panelen lyssnar på MCP-strömmen i passivt läge (Zero-Write)."],
     ];
     let out = raw;
+    // Backend prefixes whose payload (the actual reason) must be kept.
+    const prefixes = [
+      ["SafetyGate zatrzymał operację:", "SafetyGate stopped the operation:", "SafetyGate stoppade operationen:"],
+    ];
+    for (const [p, e, s] of prefixes) {
+      if (out.startsWith(p)) return `${L(p, e, s)}${out.slice(p.length)}`;
+    }
     for (const [p, e, s] of map) {
       if (out.includes(p)) out = out.replace(p, L(p, e, s));
     }
@@ -559,7 +568,9 @@
         </div>
         ${dtcRows
           ? `<table class="grid-table"><thead><tr><th>${L("Kod", "Code", "Kod")}</th><th>${L("ECU", "ECU", "Styrdon")}</th><th>${L("Opis", "Description", "Beskrivning")}</th><th>${L("Akcja", "Action", "Åtgärd")}</th></tr></thead><tbody>${dtcRows}</tbody></table>`
-          : (Number(s.dtc_count || 0) > 0
+          : (s.dtc_count == null
+            ? `<div class="empty-box"><p>${L("Liczba błędów DTC nieznana.", "DTC count unknown.", "Antalet felkoder är okänt.")}</p></div>`
+            : Number(s.dtc_count) > 0
             ? `<div class="empty-box"><p>${L("Wykryto błędy DTC:", "DTCs found:", "Hittade felkoder:")} ${esc(s.dtc_count)} ${L("(szczegóły w pełnym raporcie).", "(details in the full report).", "(detaljer i den fullständiga rapporten).")}</p></div>`
             : `<div class="empty-box"><p>${L("Nie wykryto błędów DTC.", "No DTCs found.", "Inga felkoder hittades.")}</p></div>`)}
       `;
@@ -593,12 +604,16 @@
     const esysOpen = Boolean(arb.esys_server_connection_open);
 
     const badge = $("#arb-state-badge");
-    const shState = shield.shield_state || "CLEAR";
+    // Missing shield state is unknown, never "free" (same rule as the header pill).
+    const shState = shield.shield_state || "UNKNOWN";
     if (unres.active || shState === "UNRESOLVED_LATCH") {
       badge.textContent = L("Blokada UNKNOWN", "UNKNOWN lock", "UNKNOWN-spärr");
       badge.className = "tag tag-danger";
     } else if (shState === "EXTERNAL_BMW_TOOL") {
       badge.textContent = L("Zewnętrzne narzędzie BMW", "External BMW tool", "Externt BMW-verktyg");
+      badge.className = "tag tag-warn";
+    } else if (shState === "UNKNOWN" && !arb.locked && !holder && !esysOpen) {
+      badge.textContent = L("Status nieznany", "Status unknown", "Status okänd");
       badge.className = "tag tag-warn";
     } else if (arb.locked || holder || esysOpen || shState !== "CLEAR") {
       const shLabel = holder || (esysOpen ? "esys_server" : shState);
@@ -612,7 +627,7 @@
     const extProcs = Array.isArray(arb.external_bmw_processes) ? arb.external_bmw_processes : [];
     const extState = arb.external_bus_state?.state || "clear";
     const arbRows = [
-      [L("Tarcza priorytetu AI", "AI priority shield", "AI-prioritetsskydd"), shield.shield_state || "CLEAR"],
+      [L("Tarcza priorytetu AI", "AI priority shield", "AI-prioritetsskydd"), shield.shield_state || "–"],
       [L("Posiadacz magistrali", "Bus lock owner", "Bussens låsägare"), holder || L("brak (wolna)", "none (free)", "ingen (ledig)")],
       [L("Sesja E-Sys Server", "E-Sys Server session", "E-Sys Server-session"), esysOpen ? L("Aktywna", "Open", "Öppen") : L("Zamknięta", "Closed", "Stängd")],
       [L("Zewnętrzne procesy BMW", "External BMW processes", "Externa BMW-processer"), extProcs.length ? extProcs.join(", ") : extState],
@@ -689,7 +704,7 @@
       html += docs.slice(0, compact ? 8 : 30).map((d) => renderIstaDocRow(d, false, 170)).join("");
     }
     if (!html) {
-      html = `<div class="empty-box"><p>${L("Brak bezpośrednich dokumentów dla kodu", "No direct documents for code", "Inga direkta dokument för koden")} ${esc(data.fault_hex || "")} (dec ${esc(data.fault_decimal ?? "")}). ${L("Wyszukaj opis usterki w trybie Instrukcje i procedury.", "Search for the fault description in Instructions and procedures mode.", "Sök efter felbeskrivningen i läget Instruktioner och procedurer.")}</p></div>`;
+      html = `<div class="empty-box"><p>${L("Brak bezpośrednich dokumentów dla kodu", "No direct documents for code", "Inga direkta dokument för koden")} ${esc(data.fault_hex || "")} (dec ${esc(data.fault_decimal ?? "")}). ${L("Wyszukaj opis usterki w trybie", "Search for the fault description in mode", "Sök efter felbeskrivningen i läget")} ${esc(UI_I18N[state.lang]?.ista_opt_docs || "")}.</p></div>`;
     }
     return html;
   }
@@ -1550,7 +1565,7 @@
     const custom = ocm?.custom_names?.entries || [];
     $("#ocm-badge").textContent = sum.available ? L("Aktywny", "Active", "Aktiv") : L("Brak bazy", "No database", "Ingen databas");
     $("#ocm-summary-grid").innerHTML = [
-      [L("Tabele CAFD", "CAFD tables", "CAFD-tabeller"), sum.cafd_files_count ?? sum.cafd_tables ?? ((sum.bmw_untrimmed_cafds || 0) + (sum.transferred_cafds || 0))],
+      [L("Tabele CAFD", "CAFD tables", "CAFD-tabeller"), sum.cafd_files_count ?? sum.cafd_tables ?? ((sum.bmw_untrimmed_cafds == null && sum.transferred_cafds == null) ? "–" : (sum.bmw_untrimmed_cafds || 0) + (sum.transferred_cafds || 0))],
       [L("Kody SA (VO)", "SA codes (VO)", "SA-koder (VO)"), sum.sa_codes_count ?? sum.sa_titles_count ?? "–"],
       ["TypeKeys", sum.typekeys_count ?? "–"],
       [L("Własne wpisy RE", "Own RE entries", "Egna RE-poster"), ocm?.custom_names?.total_custom_entries ?? custom.length],
@@ -2134,7 +2149,14 @@
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
     }
     if (state.latest) applyStateSnapshot(state.latest);
-    if (state.esysData?.cheatsheets) renderCheatSheets(state.esysData.cheatsheets);
+    if (state.esysData) {
+      const d = state.esysData;
+      renderSvtTree(d.latest_svt);
+      if (d.cheatsheets) renderCheatSheets(d.cheatsheets);
+      renderOcm(d.opencafdmap);
+      renderFilesList(d.backups || [], d.exports || []);
+      renderDictionaries(d.dictionaries || {}, $("#dict-filter")?.value || "");
+    }
   }
 
   Object.keys(UI_I18N).forEach((code) => $(`#btn-lang-${code}`)?.addEventListener("click", () => applyUiLang(code)));
