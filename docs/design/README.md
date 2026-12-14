@@ -2,6 +2,8 @@
 
 Design work for the Zero-Write cockpit (`src/bmw_ai_bridge/ui_static/`). Nothing here is wired into the running UI yet. It is the reference for a later implementation PR.
 
+The colour values come from the design brief's `DESIGN.md` (kept with the design package, not in this repo). Inside this repo, [`themes/tokens.css`](themes/tokens.css) is the authoritative copy of those values.
+
 Visual mockups of all themes, the Appearance panel and the DTC analysis view: Claude canvas "Zero-Write cockpit", page **themes** (link in the PR description).
 
 ## Principles
@@ -20,7 +22,7 @@ A theme is a set of independent axes, set as attributes on `<html>`:
 | Attribute | Values | Changes |
 |---|---|---|
 | `data-theme` | `neutral`, `vvb`, `daylight`, `graphite`, `pitwall`, `contrast`, `nordic`, `night` | surfaces, text, accent, fonts, border width |
-| `data-mode` | `dark`, `light` | locked state colour set |
+| `data-mode` | `dark`, `light` | locked state colour set. **Always set from the preset's `mode`**, never on its own: light state colours on dark surfaces fail contrast (info about 2.6:1) |
 | `data-layout` | `strip`, `console`, `annunciator` | how the safety strip is arranged |
 | `data-strip-size` | `standard`, `xl` | safety readout size |
 | `data-density` | `compact`, `comfortable` | spacing and row height |
@@ -48,7 +50,7 @@ All non-Plex fonts are OFL and must be self-hosted before a preset ships.
 
 ## Appearance panel (control panel inside the program)
 
-One settings view, reachable from the rail. Controls: preset, layout, light mode, density, fonts, logo, accent (validated against AA before it can be applied), language EN/PL/SV, and a toggle for workshop fields. State colours are shown as locked. The only primary button is "Apply theme". Settings are stored in the browser (`localStorage`); nothing touches the vehicle or the bridge config.
+One settings view, reachable from the rail. Controls: preset, layout, light/dark (switches to a preset of that mode, it does not recolour the current one), density, fonts, logo, accent (validated before it can be applied: accent text against every surface at 4.5:1, and the button label against the accent fill at 4.5:1; if white and black labels both fail, the accent is rejected), language EN/PL/SV, and a toggle for workshop fields. State colours are shown as locked. The only primary button is "Apply theme". Settings are stored in the browser (`localStorage`); nothing touches the vehicle or the bridge config.
 
 ## Workshop fields (VVB variant)
 
@@ -58,13 +60,20 @@ Placeholders in the mockups. **The backend does not provide these today**, and t
 |---|---|---|
 | Plate | `DEMO01` | new optional field, set by the operator or a DMS integration |
 | Work order | `JC0000xxxx` | same as above |
-| Session timeline | Session, KL30, DTC, preflight_blocked, Golden Backup, health_report | can be derived from `recent_events` + `audit_tail`, no new endpoint |
+| Activity timeline | Session, KL30, DTC, preflight_blocked, Golden Backup, health_report | `recent_events` (last 60) + `audit_tail` (last 40) are not filtered by session, so they can show recent activity only. A true per-session timeline needs a session id and history from the backend |
 | DTC analysis confidence | 62 / 21 / 11 / 6 % | new AI/MCP source; must be labelled as an AI assessment |
 
 ## Strings
 
 Proposed new strings for EN, SV and PL: [`i18n-additions.json`](i18n-additions.json). Swedish uses "styrdon" for ECU and keeps "dry-run" untranslated.
 
-## Known contrast issue
+## Known contrast issues
 
-`--text-3` on `--surface-3` is 4.2:1 in the dark themes, which fails AA for small text. Use `--text-2` for text on `--surface-3`. The pair comes from DESIGN.md and is flagged rather than changed here.
+Measured against WCAG AA (4.5:1 for small text). Pairs not listed pass.
+
+| Pair | Themes | Ratio | Rule |
+|---|---|---|---|
+| `--text-3` on `--surface-3` | Neutral, VVB, Graphite, Night shift | 4.2 to 4.3 | use `--text-2` for text on `--surface-3` |
+| `--state-blocked` on `--surface-3` | Neutral, VVB, Graphite, Nordic steel | 4.2 to 4.5 | put small blocked labels on `--state-blocked-surface` (chip), not directly on `--surface-3` |
+
+Daylight, Pit wall and High contrast have no failing pairs. The `--text-3`/`--surface-3` pair comes from `DESIGN.md` and is flagged rather than changed here.

@@ -1,4 +1,5 @@
 /* bmw-ai-bridge cockpit: semantic theme tokens (design proposal, not wired into ui_static yet).
+ * data-mode must always equal the selected preset's mode (themes.json); never set it independently.
  * Components use only these roles. A theme changes surfaces, text, accent, fonts and borders.
  * State colours are locked per luminance mode and cannot be changed by a theme. */
 
@@ -203,7 +204,9 @@
   color-scheme: dark;
 }
 
-/* Layout and density axes, independent of palette. */
+/* Layout and density axes, independent of palette. Defaults live on :root so the base works with no attributes set. */
+:root { --space-unit: 8px; --row-height: 40px; --safety-strip-height: 112px; --safety-readout-size: 32px; }
+[data-strip-size="standard"] { --safety-readout-size: 32px; }
 [data-density="compact"] { --space-unit: 6px; --row-height: 32px; }
 [data-density="comfortable"] { --space-unit: 8px; --row-height: 40px; }
 [data-layout="strip"] { --safety-strip-height: 112px; }
