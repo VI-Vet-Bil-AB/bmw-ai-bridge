@@ -74,6 +74,7 @@ Measured against WCAG AA (4.5:1 for small text). Pairs not listed pass.
 | Pair | Themes | Ratio | Rule |
 |---|---|---|---|
 | `--text-3` on `--surface-3` | Neutral, VVB, Graphite, Night shift | 4.2 to 4.3 | use `--text-2` for text on `--surface-3` |
+| `--accent-text` on `--surface-3` | VVB | 4.46 | use `--text-2` for small text on `--surface-3`; accent text only on `--surface-1`/`--surface-2` |
 | `--state-blocked` on `--surface-3` | Neutral, VVB, Graphite, Nordic steel | 4.2 to 4.5 | put small blocked labels on `--state-blocked-surface` (chip), not directly on `--surface-3` |
 
 Daylight, Pit wall and High contrast have no failing pairs. The `--text-3`/`--surface-3` pair comes from `DESIGN.md` and is flagged rather than changed here.
