@@ -51,10 +51,10 @@
     "timeline.empty": "Inga händelser än",
     "dtc.tab": "Felkodsanalys",
     "dtc.causes": "Troliga orsaker",
-    "dtc.confidence": "Säkerhet",
+    "dtc.confidence": "Konfidens",
     "dtc.evidence": "Underlag",
     "dtc.checks": "Manuella kontroller",
-    "dtc.disclaimer": "Säkerheten är en AI-bedömning, inte en verifierad orsak. Verifiera med mätning före reparation."
+    "dtc.disclaimer": "Konfidensen är en AI-bedömning, inte en verifierad orsak. Verifiera med mätning före reparation."
   },
   "pl": {
     "appearance.title": "Wygląd",
