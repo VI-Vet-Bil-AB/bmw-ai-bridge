@@ -2,7 +2,7 @@
 
 Design work for the Zero-Write cockpit (`src/bmw_ai_bridge/ui_static/`).
 
-**Status:** the 8 palette presets and the Appearance panel are live in the cockpit (button in the top bar, stored in `localStorage` as `bmw_bridge_theme`). The original workbench look stays the default. Not wired yet: layout, density and strip-size axes, and non-Plex fonts (they must be self-hosted first, so every preset uses IBM Plex for now).
+**Status:** the 8 palette presets and the Appearance panel are live in the cockpit (button in the top bar, stored in `localStorage` as `bmw_bridge_theme`). The original workbench look stays the runtime default until a preset is chosen; `themes.json` `default` (`neutral`) names the recommended base for a new white-label deployment, not the cockpit's current fallback. Not wired yet: layout, density and strip-size axes, and non-Plex fonts (they must be self-hosted first, so every preset uses IBM Plex for now).
 
 The colour values come from the design brief's `DESIGN.md` (kept with the design package, not in this repo). Inside this repo, [`themes/tokens.css`](themes/tokens.css) is the authoritative copy of those values.
 

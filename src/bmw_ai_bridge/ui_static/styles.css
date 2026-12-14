@@ -1253,7 +1253,7 @@ table.grid-table tbody tr:hover td {
     gap: 8px;
   }
   .vehicle-strip { display: none; }
-  .chrome-actions { width: 100%; justify-content: space-between; }
+  .chrome-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; row-gap: 8px; }
   .workbench { grid-template-columns: 1fr; height: auto; }
   .rail {
     flex-direction: row;
