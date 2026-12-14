@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "default": "neutral",
+  "presets": [
+    {
+      "id": "vvb",
+      "name": "VVB Workshop",
+      "mode": "dark",
+      "layout": "annunciator",
+      "strip_size": "standard",
+      "default_language": "sv",
+      "logo": "brand",
+      "fonts": {
+        "display": "IBM Plex Sans Condensed",
+        "body": "IBM Plex Sans",
+        "mono": "IBM Plex Mono"
+      },
+      "workshop_features": true,
+      "high_contrast": false
+    },
+    {
+      "id": "neutral",
+      "name": "Neutral base",
+      "mode": "dark",
+      "layout": "strip",
+      "strip_size": "standard",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "IBM Plex Sans Condensed",
+        "body": "IBM Plex Sans",
+        "mono": "IBM Plex Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    },
+    {
+      "id": "daylight",
+      "name": "Daylight",
+      "mode": "light",
+      "layout": "strip",
+      "strip_size": "standard",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "Atkinson Hyperlegible",
+        "body": "Atkinson Hyperlegible",
+        "mono": "JetBrains Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    },
+    {
+      "id": "graphite",
+      "name": "Graphite console",
+      "mode": "dark",
+      "layout": "console",
+      "strip_size": "standard",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "Geist",
+        "body": "Geist",
+        "mono": "Geist Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    },
+    {
+      "id": "pitwall",
+      "name": "Pit wall",
+      "mode": "dark",
+      "layout": "strip",
+      "strip_size": "xl",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "Barlow Condensed",
+        "body": "Barlow",
+        "mono": "JetBrains Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    },
+    {
+      "id": "contrast",
+      "name": "High contrast",
+      "mode": "dark",
+      "layout": "annunciator",
+      "strip_size": "standard",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "Atkinson Hyperlegible",
+        "body": "Atkinson Hyperlegible",
+        "mono": "JetBrains Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": true
+    },
+    {
+      "id": "nordic",
+      "name": "Nordic steel",
+      "mode": "dark",
+      "layout": "console",
+      "strip_size": "standard",
+      "default_language": "pl",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "Public Sans",
+        "body": "Public Sans",
+        "mono": "IBM Plex Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    },
+    {
+      "id": "night",
+      "name": "Night shift",
+      "mode": "dark",
+      "layout": "annunciator",
+      "strip_size": "standard",
+      "default_language": "en",
+      "logo": "wordmark",
+      "fonts": {
+        "display": "IBM Plex Sans Condensed",
+        "body": "IBM Plex Sans",
+        "mono": "IBM Plex Mono"
+      },
+      "workshop_features": false,
+      "high_contrast": false
+    }
+  ]
+}
