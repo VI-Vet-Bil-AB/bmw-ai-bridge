@@ -39,13 +39,13 @@ A bot review never counts as the required approval. Only the code owner approves
 
 - A user-visible string missing in one of Polish, English or Swedish, or text that does not relabel on a language switch. Swedish uses "styrdon" for ECU and keeps "dry-run".
 - Colours that bypass the tokens in `docs/design/themes/tokens.css`, a theme that changes `--state-*`, contrast below WCAG AA, controls not reachable by keyboard, or state shown by colour alone.
-- A new static file in `ui_static/` without the matching change to `_ALLOWED_STATIC_FILES` (it will 404), or a CDN or remote resource.
+- A new file in `ui_static/` without the matching change to `_ALLOWED_STATIC_FILES` (it will 404), or a CDN or remote resource. Fonts under `ui_static/fonts/` have their own route and need no allowlist change.
 - More than one topic in the PR, a title that is not Conventional Commits, or an incomplete PR template.
 - A change that completes or alters a roadmap item without updating `ROADMAP.md`.
 - New abstractions where an existing pattern in the same file would do.
 
 ## Out of scope for review
 
-- Bulk data under `data/opencafdmap/` and screenshots under `docs/screenshots/`.
+- Implementation review of bulk data under `data/opencafdmap/` and screenshots under `docs/screenshots/`. The blocking data and licence checks still apply to them: inspect new images for VINs, plates and customer data.
 - Suggestions to upgrade .NET Framework 4.8.1 or Java 11 in the workers.
 - Failures in the advisory `test` CI matrix that also fail on `main`.

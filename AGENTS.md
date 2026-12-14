@@ -36,7 +36,7 @@ python -m pytest -q tests/test_invariant_matrix.py
 
 - `setup.ps1` installs and compiles against locally installed BMW software. Run it only on the Windows machine that has that software, never in CI or in a cloud sandbox.
 - The worker builds need proprietary BMW libraries that are not in this repository. Do not try to build them elsewhere.
-- Tests need `config/bridge.toml`. Outside a real install, copy it from the example first: `python -c "import shutil; shutil.copyfile('config/bridge.example.toml', 'config/bridge.toml')"`. Do not commit `config/bridge.toml`.
+- Tests need `config/bridge.toml`. Outside a real install, create it only if it is missing, so a local config is never overwritten: `python -c "from pathlib import Path; p = Path('config/bridge.toml'); p.exists() or p.write_bytes(Path('config/bridge.example.toml').read_bytes())"`. Do not commit `config/bridge.toml`.
 - On Linux, modules that import `winreg` fail to import. To run the suite there, put an empty stub `winreg.py` in a directory outside the repository and prepend that directory to `PYTHONPATH`. Many tests in `tests/test_bridge.py` then still fail because they need installed ISTA/E-Sys; compare the failure list against `main` instead of treating every failure as yours.
 - CI (`.github/workflows/ci.yml`): `lint`, `typecheck`, `gitleaks` and `safety-invariants` (Windows) must pass. The `test` matrix is advisory (`continue-on-error`) until `tests/test_bridge.py` skips cleanly without BMW software.
 

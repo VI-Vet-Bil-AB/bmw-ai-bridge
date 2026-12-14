@@ -8,7 +8,8 @@ Last reviewed: 2026-12-14.
 
 - Each item has a stable ID (`R-<n>`). IDs are never reused or renumbered, so issues, PRs and commits can refer to them.
 - An item is in exactly one section: **Now** (being worked on), **Next** (ready to start), **Waiting** (needs a decision or someone outside the repo), **Later** (agreed, not scheduled) or **Done**.
-- Every item names its area, its risk (per the labels in `.coderabbit.yaml`) and what "done" means.
+- Every item names its area, its risk (per the labels in `.coderabbit.yaml`) and what "done" means. Items in **Later** may leave out "done" until they move to **Next**.
+- **Done** rows for work merged before this file existed have no ID (`–`). Everything added after gets an ID.
 - The pull request that starts, completes or changes an item updates this file in the same PR. Move finished items to **Done** with the PR number.
 - Only the owner (@kristianlyckebris) adds items to **Now** or **Next**, or changes a decision. Agents may propose items in a PR or an issue.
 - An item that touches an ECU write path or the safety layer is `risk:critical` and follows every rule in `AGENTS.md`, including a matching invariant test.
@@ -71,18 +72,23 @@ Last reviewed: 2026-12-14.
 ## Later
 
 ### R-10 Live vehicle validation across ENET and D-CAN (upstream)
-- Diagnostics, Golden Backup, FDL coding and service functions on real vehicles, including a live write with an external charger connected. `risk:critical` for any write.
+- Area: `esys`, `ista`, `safety` · Risk: `risk:critical` for any live write
+- Diagnostics, Golden Backup, FDL coding and service functions on real vehicles, including a live write with an external charger connected.
 
 ### R-11 Additional E-Sys and ISTA+ versions (upstream)
+- Area: `esys`, `ista` · Risk: `risk:medium`
 - Verify the E-Sys and ISTA+ releases listed in the README.
 
 ### R-12 Split `server.py` and `EsysPsdzWorker.java` into modules (upstream)
+- Area: `mcp`, `workers` · Risk: `risk:critical` (touches write paths)
 - Only after R-10. Behaviour-preserving, with the invariant matrix green before and after.
 
 ### R-13 More model-specific preset packs (upstream)
+- Area: `data` · Risk: `risk:medium`
 - Beyond the universal `.grp` and F48 presets.
 
 ### R-14 `dependency-review` workflow
+- Area: `ci` · Risk: `risk:low`
 - The job returns 403 on this repository. Fix the permissions or remove the job.
 
 ## Done
@@ -95,4 +101,4 @@ Last reviewed: 2026-12-14.
 | – | Cockpit design system: tokens, 8 themes, i18n additions (`docs/design/`) | #22 |
 | – | Appearance panel and 8 themes in the cockpit | #23 |
 | – | Remaining Polish UI strings translated; missing values shown as `–`; unknown bus and shield never shown as free; synthetic VIN in the ISTA chip | #24 |
-| – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | this PR |
+| – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | #26 |
