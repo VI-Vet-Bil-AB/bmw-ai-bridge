@@ -840,7 +840,7 @@
     const listEl = $("#ista-results-list");
     const viewerEl = $("#ista-viewer-body");
     $("#svg-controls").classList.add("hidden");
-    listEl.innerHTML = `<div class="empty-box"><p>Przeszukiwanie lokalnej bazy ISTA+...</p></div>`;
+    listEl.innerHTML = `<div class="empty-box"><p>${L("Przeszukiwanie lokalnej bazy ISTA+...", "Searching the local ISTA+ database...", "Söker i den lokala ISTA+-databasen...")}</p></div>`;
 
     if (mode === "vin") {
       const data = await fetchJson(`/api/ista/vin/${encodeURIComponent(q)}`);
@@ -848,7 +848,7 @@
       const tci = data.type_code_info || {};
       $("#ista-results-count").textContent = data.ok ? "1" : "0";
       listEl.innerHTML = `<button class="list-row selected" type="button"><span class="list-row-title mono">${esc(q.toUpperCase())}</span><span class="list-row-sub">${esc(`${tci.chassis || ""} ${tci.model || data.manufacturer || ""}`.trim())}</span></button>`;
-      $("#ista-doc-title").textContent = `Dekoder VIN ${q.toUpperCase()}`;
+      $("#ista-doc-title").textContent = `${L("Dekoder VIN", "VIN decoder", "VIN-avkodare")} ${q.toUpperCase()}`;
       const flat = { ...data, ...tci };
       const rows = Object.entries(flat).filter(([k, v]) => k !== "ok" && v !== null && v !== "" && typeof v !== "object");
       viewerEl.innerHTML = renderKvTable(rows);
@@ -1154,9 +1154,10 @@
     if (!data.ok) return;
     const sel = $("#gauge-preset");
     sel.innerHTML = "";
-    const addGroup = (label, mapObj) => {
+    const addGroup = (key, mapObj) => {
       const og = document.createElement("optgroup");
-      og.label = label;
+      og.dataset.group = key;
+      og.label = presetGroupLabel(key);
       Object.entries(mapObj || {}).forEach(([k, v]) => {
         const opt = document.createElement("option");
         opt.value = k;
@@ -1165,8 +1166,14 @@
       });
       sel.appendChild(og);
     };
-    addGroup(L("Zestawy szybkich wskaźników (Read-Only)", "Quick gauge sets (read-only)", "Snabba mätaruppsättningar (skrivskyddade)"), data.gauge_presets);
-    addGroup(L("Presety EDIABAS mostka", "Bridge EDIABAS presets", "Bryggans EDIABAS-förval"), data.bridge_presets);
+    addGroup("gauge", data.gauge_presets);
+    addGroup("bridge", data.bridge_presets);
+  }
+
+  function presetGroupLabel(key) {
+    return key === "gauge"
+      ? L("Zestawy szybkich wskaźników (Read-Only)", "Quick gauge sets (read-only)", "Snabba mätaruppsättningar (skrivskyddade)")
+      : L("Presety EDIABAS mostka", "Bridge EDIABAS presets", "Bryggans EDIABAS-förval");
   }
 
   function stopDemoMode() {
@@ -2149,6 +2156,8 @@
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
     }
     if (state.latest) applyStateSnapshot(state.latest);
+    // Relabel preset groups in place; the selected preset is kept.
+    $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
     if (state.esysData) {
       const d = state.esysData;
       renderSvtTree(d.latest_svt);
