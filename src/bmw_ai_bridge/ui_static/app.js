@@ -2169,6 +2169,7 @@
     $$("[data-l3-pl]").forEach((el) => { el.textContent = el.dataset[`l3${eff === "sv" ? "Sv" : eff === "en" ? "En" : "Pl"}`]; });
     // Relabel preset groups in place; the selected preset is kept.
     $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
+    drawAllCharts();
     if (state.esysData) {
       const d = state.esysData;
       renderSvtTree(d.latest_svt);
