@@ -10232,3 +10232,4 @@ def test_ui_shield_unknown_external_state_is_not_reported_as_detected() -> None:
     )
     assert sh["live_polling_allowed"] is False
     assert "verify" in sh["reason_i18n"]["en"]
+    assert sh["shield_state"] == "UNKNOWN"

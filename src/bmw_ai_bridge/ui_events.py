@@ -1177,7 +1177,7 @@ def check_ai_priority_shield(
             unk_pl = "Nie można zweryfikować procesów zewnętrznych narzędzi BMW — UI wstrzymało polling."
             return {
                 "live_polling_allowed": False,
-                "shield_state": "EXTERNAL_BMW_TOOL",
+                "shield_state": "UNKNOWN",
                 "reason_pl": unk_pl,
                 "reason_i18n": _tr(unk_pl, "Could not verify external BMW tool processes. The UI paused polling.", "Kunde inte kontrollera externa BMW-verktyg. Panelen pausade avläsningen."),
                 "cooldown_remaining_s": 0.0,
