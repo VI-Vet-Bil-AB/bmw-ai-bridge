@@ -10126,3 +10126,35 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
 
 
 
+
+
+def test_ui_narration_has_all_three_languages() -> None:
+    """Every cockpit narration carries PL/EN/SV; *_pl stays the Polish text for older clients."""
+    from bmw_ai_bridge.ui_events import narrate_mcp_event
+
+    tools = [
+        "bridge_doctor", "vehicle_discover_enet", "vehicle_connect", "vehicle_safety_preflight",
+        "vehicle_health_report", "vehicle_snapshot_backup", "ista_fault_lookup", "ista_get_document",
+        "ista_wiring_diagram", "ista_search_documents", "ista_vehicle_test", "ista_abl_session",
+        "esys_cafd_inspect_search", "esys_fdl_patch_ncd", "esys_diff_compare", "esys_coding_execute",
+        "esys_tal_execute", "esys_read_vcm", "ediabas_live_telemetry", "ediabas_run_job",
+        "ediabas_clear_faults", "ediabas_sgbd_catalog", "some_unknown_tool",
+    ]
+    results = [
+        None,
+        {"ok": False, "error_code": "ERR_SAFETY_BLOCKED", "blocked_by_safety": True},
+        {"ok": False},
+        {"ok": True, "plan_registered": True, "plan_hash": "abcdef0123456789"},
+        {"ok": False, "bus_latched_unresolved": True},
+    ]
+    for tool in tools:
+        for dry_run in (True, False):
+            for res in results:
+                n = narrate_mcp_event(tool, {"dry_run": dry_run, "ecu": "BDC"}, stage="end" if res else "start", result=res, duration_ms=12)
+                for key in ("title", "detail"):
+                    tr = n[f"{key}_i18n"]
+                    assert set(tr) == {"pl", "en", "sv"}, (tool, key)
+                    assert tr["pl"] == n[f"{key}_pl"], (tool, key)
+                    if tr["pl"]:
+                        assert tr["en"] and tr["sv"], (tool, key)
+                        assert not re.search(r"[ąćęłńśźżĄĆĘŁŃŚŹŻ]", tr["en"] + tr["sv"]), (tool, key, tr)
