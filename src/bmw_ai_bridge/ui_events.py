@@ -118,7 +118,8 @@ def narrate_mcp_event(
     if t == "esys_read_vcm":
         is_live_write = (dry_run is False) and str(kw.get("vcm_target") or "").strip().upper().startswith("WRITE_")
     elif t == "esys_svt_tal_calculate":
-        is_live_write = (dry_run is False) and str(kw.get("idr_mode") or "").strip().lower() in ("backup_live", "restore_live")
+        svt_inspect = str(kw.get("svt_action") or "").strip().lower() in ("describe", "edit")
+        is_live_write = (dry_run is False) and not svt_inspect and str(kw.get("idr_mode") or "").strip().lower() in ("backup_live", "restore_live")
     else:
         is_live_write = (t in HIGH_RISK_MUTATING_TOOLS) and (dry_run is False)
     vin = str(kw.get("vin") or res.get("vin") or "").strip().upper()
@@ -299,18 +300,18 @@ def narrate_mcp_event(
     elif t == "esys_fdl_patch_ncd":
         phase = "CODING_PREP"
         badge = "FDL / CHEAT"
-        if kw.get("search_cheatsheets"):
-            title = _tr(f"Przeszukiwanie Cheat Sheetów FDL («{_short_val(kw.get('search_cheatsheets'))}»)", f"Searching FDL cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)", f"Söker i FDL-cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)")
-            detail = _tr("Dopasowywanie gotowych kodowań z 23 plików XML.", "Matching ready-made codings from 23 XML files.", "Matchar färdiga kodningar från 23 XML-filer.")
+        if kw.get("save_cheatsheet"):
+            title = _tr("Zapisywanie kodu FDL do Cheat Sheet XML", "Saving FDL code to cheat sheet XML", "Sparar FDL-kod i cheat sheet-XML")
+            detail = _tr("Tworzenie trwałego przepisu kodowania (walidacja PSdZ i [UNDO] zależą od wyniku).", "Creating a persistent coding recipe (PSdZ validation and [UNDO] depend on the result).", "Skapar ett beständigt kodningsrecept (PSdZ-validering och [UNDO] beror på resultatet).")
         elif str(kw.get("delete_cheat_id") or "").strip():
             title = _tr(f"Usuwanie wpisu Cheat Sheet ({_short_val(kw.get('delete_cheat_id'))})", f"Removing cheat sheet entry ({_short_val(kw.get('delete_cheat_id'))})", f"Tar bort cheat sheet-post ({_short_val(kw.get('delete_cheat_id'))})")
             detail = _tr("Usuwanie wpisu z lokalnego katalogu XML (bez pojazdu).", "Removing an entry from the local XML catalog (no vehicle).", "Tar bort en post ur den lokala XML-katalogen (inget fordon).")
+        elif kw.get("search_cheatsheets"):
+            title = _tr(f"Przeszukiwanie Cheat Sheetów FDL («{_short_val(kw.get('search_cheatsheets'))}»)", f"Searching FDL cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)", f"Söker i FDL-cheat sheets («{_short_val(kw.get('search_cheatsheets'))}»)")
+            detail = _tr("Dopasowywanie gotowych kodowań z 23 plików XML.", "Matching ready-made codings from 23 XML files.", "Matchar färdiga kodningar från 23 XML-filer.")
         elif kw.get("list_cheatsheets"):
             title = _tr("Lista Cheat Sheetów FDL", "Listing FDL cheat sheets", "Listar FDL-cheat sheets")
             detail = _tr("Przegląd lokalnego katalogu XML (bez pojazdu).", "Browsing the local XML catalog (no vehicle).", "Bläddrar i den lokala XML-katalogen (inget fordon).")
-        elif kw.get("save_cheatsheet"):
-            title = _tr("Zapisywanie kodu FDL do Cheat Sheet XML", "Saving FDL code to cheat sheet XML", "Sparar FDL-kod i cheat sheet-XML")
-            detail = _tr("Tworzenie trwałego przepisu kodowania (walidacja PSdZ i [UNDO] zależą od wyniku).", "Creating a persistent coding recipe (PSdZ validation and [UNDO] depend on the result).", "Skapar ett beständigt kodningsrecept (PSdZ-validering och [UNDO] beror på resultatet).")
         else:
             title = _tr(f"Patchowanie pliku NCD offline ({ecu or 'CAFD'})", f"Patching NCD file offline ({ecu or 'CAFD'})", f"Patchar NCD-fil offline ({ecu or 'CAFD'})")
             detail = _tr("Podgląd / generowanie zmodyfikowanego pliku NCD bez zapisu do auta.", "Previewing / generating a modified NCD file without writing to the vehicle.", "Förhandsgranskar / genererar en ändrad NCD-fil utan att skriva till fordonet.")
@@ -437,11 +438,15 @@ def narrate_mcp_event(
         }
         title = labels_e[t]
         idr = str(kw.get("idr_mode") or "").strip().lower()
-        if t == "esys_svt_tal_calculate" and idr:
+        svt_act = str(kw.get("svt_action") or "").strip().lower()
+        if t == "esys_svt_tal_calculate" and idr and svt_act not in ("describe", "edit"):
             if idr.startswith("backup"):
                 title = _tr(f"Kopia zapasowa IDR ({idr})", f"IDR backup ({idr})", f"IDR-säkerhetskopia ({idr})")
             else:
                 title = _tr(f"Przywracanie IDR ({idr})", f"IDR restore ({idr})", f"IDR-återställning ({idr})")
+            if idr.endswith("_live") and dry_run is not False:
+                badge = "DRY-RUN"
+                title = {k: v + sfx for (k, v), sfx in zip(title.items(), (" — podgląd", ". Preview", ". Förhandsgranskning"))}
         detail = _tr("Operacja E-Sys / PSdZData.", "E-Sys / PSdZData operation.", "E-Sys / PSdZData-åtgärd.")
     elif t == "ediabas_live_telemetry":
         phase = "TELEMETRY"

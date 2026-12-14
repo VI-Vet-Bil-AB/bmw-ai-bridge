@@ -10183,6 +10183,8 @@ def test_ui_live_state_persists_translations_round_trip(tmp_path):
     cid = bus.on_tool_start("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"})
     bus.on_tool_end(cid, "ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
     state = McpUiEventBus(tmp_path).read_live_state()
+    assert state["ai_active"] is False
+    assert all(re.search(r"\(\d+(?:\.\d+)? m?s\)$", v) for v in state["detail_i18n"].values()), state["detail_i18n"]
     for key in ("narration", "detail"):
         tr = state[f"{key}_i18n"]
         assert tr["pl"] == state[f"{key}_pl"]
@@ -10206,6 +10208,11 @@ def test_ui_narration_mode_specific_wording() -> None:
     assert "verified" not in en("esys_fdl_patch_ncd", {"save_cheatsheet": True})[0]
     assert "restore" in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "dry_run": False})[0]
     assert "backup" in en("esys_svt_tal_calculate", {"idr_mode": "backup_live", "dry_run": False})[0]
+    assert en("esys_svt_tal_calculate", {"idr_mode": "restore_live"})[0].endswith("Preview")
+    assert "IDR" not in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "svt_action": "describe", "dry_run": False})[0]
+    assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "delete_cheat_id": "X1"})[0].startswith("Saving")
+    assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "list_cheatsheets": True})[0].startswith("Saving")
+    assert en("esys_fdl_patch_ncd", {"delete_cheat_id": "X1", "list_cheatsheets": True})[0].startswith("Removing")
     assert en("esys_fdl_patch_ncd", {}, {"ok": False, "bus_latched_unresolved": True})[0].startswith("⛔ BUS LATCHED")
     title, detail = en("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
     assert "EDIABAS" in title and detail
