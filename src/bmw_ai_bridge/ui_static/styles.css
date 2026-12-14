@@ -103,6 +103,11 @@
 
   --cyan: #38bdf8;
 
+  --on-accent: #ffffff;
+  --accent-hover: #6d28d9;
+  --selected-bg: var(--accent);
+  --selected-fg: var(--on-accent);
+
   --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", Consolas, monospace;
 
@@ -131,8 +136,8 @@ html, body {
 }
 
 ::selection {
-  background: rgba(124, 58, 237, 0.42);
-  color: #ffffff;
+  background: var(--selection-bg, color-mix(in srgb, var(--accent) 42%, transparent));
+  color: var(--fg-primary);
 }
 
 input, select, textarea {
@@ -163,7 +168,7 @@ input, select, textarea {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--bg-chrome); }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover, var(--accent)); }
 
 /* ==========================================================================
    TOP INSTRUMENT CHROME BAR
@@ -315,8 +320,9 @@ input, select, textarea {
 }
 .seg-btn:hover { color: var(--fg-primary); background: var(--bg-elevated); }
 .seg-btn.active {
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  border-color: var(--selected-border, transparent);
 }
 
 /* YIELD BANNER */
@@ -493,7 +499,7 @@ h3 {
   color: var(--fg-secondary);
   cursor: pointer;
 }
-.check-inline input { accent-color: var(--accent); width: 15px; height: 15px; }
+.check-inline input { accent-color: var(--accent-hi); width: 15px; height: 15px; }
 
 /* ==========================================================================
    COMMON PRIMITIVES: PANES, TAGS, BUTTONS, FIELDS
@@ -537,7 +543,7 @@ h3 {
 }
 .tag-neutral { background: var(--bg-elevated); color: var(--fg-secondary); border-color: var(--border-strong); }
 .tag-accent { background: var(--accent-tint); color: var(--accent-hi); border-color: var(--accent-border); }
-.tag-info { background: rgba(56, 189, 248, 0.14); color: var(--cyan); border-color: rgba(56, 189, 248, 0.36); }
+.tag-info { background: color-mix(in srgb, var(--cyan) 14%, transparent); color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 36%, transparent); }
 .tag-ok, .tag-success { background: var(--ok-tint); color: var(--ok); border-color: var(--ok-border); }
 .tag-warn, .tag-warning { background: var(--warn-tint); color: var(--warn); border-color: var(--warn-border); }
 .tag-danger { background: var(--danger-tint); color: var(--danger); border-color: var(--danger-border); }
@@ -565,16 +571,16 @@ h3 {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
-.btn-primary:hover { background: #6d28d9; border-color: var(--accent-hi); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hi); }
 
 .btn-danger {
   background: var(--danger-tint);
   border-color: var(--danger-border);
   color: var(--danger);
 }
-.btn-danger:hover { background: rgba(251, 113, 133, 0.24); }
+.btn-danger:hover { background: color-mix(in srgb, var(--danger) 24%, transparent); }
 
 .btn-sm { padding: 4px 10px; font-size: 12.5px; }
 .btn-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -589,7 +595,7 @@ h3 {
   padding: 7px 10px;
 }
 .field::placeholder { color: var(--fg-muted); }
-.field:focus { border-color: var(--accent-hi); outline: none; box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.28); }
+.field:focus { border-color: var(--accent-hi); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-hi) 28%, transparent); }
 .field-grow { flex: 1; min-width: 220px; }
 .field-sm { width: 155px; }
 
@@ -652,13 +658,15 @@ h3 {
 
 .ai-strip.is-active {
   border-color: var(--accent-hi);
-  background: rgba(124, 58, 237, 0.12);
+  background: var(--accent-tint);
 }
 
 .ai-strip.is-danger {
   border-color: var(--danger);
   background: var(--danger-tint);
 }
+/* Opaque badge so its contrast does not depend on the tinted strip behind it. */
+.ai-strip.is-danger .tag-danger { background: var(--danger-surface, var(--danger-tint)); }
 
 .ai-strip-main {
   display: flex;
@@ -673,8 +681,8 @@ h3 {
   font-weight: 600;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--selected-bg);
+  color: var(--selected-fg);
   flex-shrink: 0;
 }
 
@@ -722,7 +730,7 @@ h3 {
 .dot-danger { background: var(--danger); }
 .dot-idle { background: var(--border-strong); }
 
-.line-solid-violet { width: 16px; height: 2px; background: var(--accent-hi); display: inline-block; }
+.line-solid-violet { width: 16px; height: 2px; background: var(--chart-rpm, var(--accent-hi)); display: inline-block; }
 .line-dashed-cyan { width: 16px; height: 0; border-top: 2px dashed var(--cyan); display: inline-block; }
 .line-dashed-amber { width: 16px; height: 0; border-top: 2px dashed var(--warn); display: inline-block; }
 .line-dotted-ok { width: 16px; height: 0; border-top: 2px dotted var(--ok); display: inline-block; }
@@ -874,6 +882,7 @@ h3 {
 .list-row:last-child { border-bottom: none; }
 .list-row:hover { background: var(--bg-elevated); }
 .list-row.selected { background: var(--accent-tint); }
+.list-row.selected .list-row-sub { color: var(--fg-secondary); }
 
 .list-row-title {
   display: flex;
@@ -1244,7 +1253,7 @@ table.grid-table tbody tr:hover td {
     gap: 8px;
   }
   .vehicle-strip { display: none; }
-  .chrome-actions { width: 100%; justify-content: space-between; }
+  .chrome-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; row-gap: 8px; }
   .workbench { grid-template-columns: 1fr; height: auto; }
   .rail {
     flex-direction: row;
@@ -1264,4 +1273,237 @@ table.grid-table tbody tr:hover td {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* ==========================================================================
+   APPEARANCE PANEL
+   ========================================================================== */
+.appearance-dialog {
+  margin: auto;
+  width: min(640px, 92vw);
+  background: var(--bg-surface);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 0;
+}
+.appearance-dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+.appearance-body { padding: 14px; display: grid; gap: 12px; }
+.appearance-body fieldset { border: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.appearance-body legend { font-size: 13px; color: var(--fg-secondary); margin-bottom: 8px; }
+.theme-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  font-size: 13px;
+}
+.theme-option:hover { border-color: var(--accent-hi); }
+.theme-option:has(input:checked) { border-color: var(--fg-primary); background: var(--bg-hover); }
+.theme-option input { accent-color: var(--fg-primary); }
+.theme-swatch {
+  display: inline-flex;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+.theme-swatch i { flex: 1; }
+.theme-swatch i:nth-child(1) { background: var(--bg-surface); }
+.theme-swatch i:nth-child(2) { background: var(--fg-primary); }
+.theme-swatch i:nth-child(3) { background: var(--accent); }
+.appearance-note { font-size: 12.5px; color: var(--fg-secondary); }
+
+/* Cockpit theme presets (Appearance panel). Each preset overrides the base tokens in styles.css.
+ * With no data-theme attribute the original workbench look stays. State colours (ok, warn, danger, info)
+ * are fixed per light/dark mode and never set by a brand. Source: docs/design/themes/tokens.css. */
+
+[data-theme] {
+  --bg-chrome: var(--bg-surface);
+  --accent-tint: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-hi) 45%, transparent);
+  --accent-hover: color-mix(in srgb, var(--accent) 85%, black);
+  --ok-tint: color-mix(in srgb, var(--ok) 14%, transparent);
+  --ok-border: color-mix(in srgb, var(--ok) 40%, transparent);
+  --warn-tint: color-mix(in srgb, var(--warn) 14%, transparent);
+  --warn-border: color-mix(in srgb, var(--warn) 42%, transparent);
+  --danger-tint: color-mix(in srgb, var(--danger) 14%, transparent);
+  --danger-border: color-mix(in srgb, var(--danger) 44%, transparent);
+}
+
+[data-theme][data-mode="dark"] {
+  color-scheme: dark;
+  --ok: #45D483;
+  --warn: #F5B942;
+  --danger: #F25C6E;
+  --danger-surface: #1F0E11;
+  --cyan: #8FB4FF;
+}
+
+[data-theme][data-mode="light"] {
+  color-scheme: light;
+  --ok: #12723C;
+  --warn: #8A5300;
+  --danger: #B4182D;
+  --danger-surface: #FBE7EA;
+  --cyan: #1F4FB8;
+}
+
+/* VVB Workshop */
+[data-theme="vvb"] {
+  --bg-canvas: #000000;
+  --bg-surface: #121212;
+  --bg-elevated: #1C1C1C;
+  --bg-hover: #2A2A2A;
+  --border: #2E2E2E;
+  --border-strong: #6E6E6E;
+  --fg-primary: #F2F2F2;
+  --fg-secondary: #B4B4B4;
+  --fg-muted: #8C8C8C;
+  --accent: #E01F38;
+  --accent-hi: #F25C6E;
+  --on-accent: #FFFFFF;
+}
+
+/* Neutral base */
+[data-theme="neutral"] {
+  --chart-rpm: #E6E8EB;
+  --bg-canvas: #000000;
+  --bg-surface: #121212;
+  --bg-elevated: #1C1C1C;
+  --bg-hover: #2A2A2A;
+  --border: #2E2E2E;
+  --border-strong: #6E6E6E;
+  --fg-primary: #F2F2F2;
+  --fg-secondary: #B4B4B4;
+  --fg-muted: #8C8C8C;
+  --accent: #2563EB;
+  --accent-hi: #8FB4FF;
+  --on-accent: #FFFFFF;
+}
+
+/* Daylight */
+[data-theme="daylight"] {
+  --chart-rpm: #1F2328;
+  --bg-canvas: #E9ECEF;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F3F5F7;
+  --bg-hover: #E2E6EA;
+  --border: #D3D8DE;
+  --border-strong: #6B7480;
+  --fg-primary: #14171C;
+  --fg-secondary: #3E4652;
+  --fg-muted: #5B6470;
+  --accent: #1D4ED8;
+  --accent-hi: #1D4ED8;
+  --on-accent: #FFFFFF;
+}
+
+/* Graphite console */
+[data-theme="graphite"] {
+  --bg-canvas: #0E0F11;
+  --bg-surface: #16181B;
+  --bg-elevated: #1E2125;
+  --bg-hover: #2A2E33;
+  --border: #2C3035;
+  --border-strong: #6A717A;
+  --fg-primary: #ECEEF0;
+  --fg-secondary: #A9AFB6;
+  --fg-muted: #8A9199;
+  --accent: #E6E8EB;
+  --accent-hi: #E6E8EB;
+  --on-accent: #111315;
+}
+
+/* Pit wall */
+[data-theme="pitwall"] {
+  --bg-canvas: #000000;
+  --bg-surface: #0D0D0D;
+  --bg-elevated: #171717;
+  --bg-hover: #242424;
+  --border: #2A2A2A;
+  --border-strong: #707070;
+  --fg-primary: #FFFFFF;
+  --fg-secondary: #BDBDBD;
+  --fg-muted: #8F8F8F;
+  --accent: #32C5E0;
+  --accent-hi: #32C5E0;
+  --on-accent: #00151A;
+}
+
+/* High contrast */
+[data-theme="contrast"] {
+  --bg-canvas: #000000;
+  --bg-surface: #000000;
+  --bg-elevated: #111111;
+  --bg-hover: #262626;
+  --border: #9A9A9A;
+  --border-strong: #D0D0D0;
+  --fg-primary: #FFFFFF;
+  --fg-secondary: #E6E6E6;
+  --fg-muted: #CFCFCF;
+  --accent: #FFFFFF;
+  --accent-hi: #FFFFFF;
+  --on-accent: #000000;
+}
+
+/* Nordic steel */
+[data-theme="nordic"] {
+  --chart-rpm: #E6E8EB;
+  --bg-canvas: #0B1118;
+  --bg-surface: #111A23;
+  --bg-elevated: #18232E;
+  --bg-hover: #22303D;
+  --border: #263442;
+  --border-strong: #6C7F92;
+  --fg-primary: #E8EEF4;
+  --fg-secondary: #AAB8C6;
+  --fg-muted: #8798AA;
+  --accent: #9DB8D0;
+  --accent-hi: #9DB8D0;
+  --on-accent: #0B1118;
+}
+
+/* Night shift */
+[data-theme="night"] {
+  --bg-canvas: #0C0B0A;
+  --bg-surface: #151311;
+  --bg-elevated: #1D1A17;
+  --bg-hover: #2A2622;
+  --border: #2E2A26;
+  --border-strong: #6F675E;
+  --fg-primary: #E4DED6;
+  --fg-secondary: #B3ABA1;
+  --fg-muted: #8F877D;
+  --accent: #C9895A;
+  --accent-hi: #D9A27A;
+  --on-accent: #140E09;
+}
+
+/* VVB: red is reserved for the one primary button per view (DESIGN.md "one red").
+   Highlights, focus and selected segments use white and grey instead. */
+[data-theme="vvb"] {
+  --accent-hi: #F2F2F2;
+  --accent-hover: #C41430;
+  --selected-bg: #2A2A2A;
+  --selected-fg: #F2F2F2;
+  --accent-tint: rgba(242, 242, 242, 0.08);
+  --selected-border: #8A8A8A;
+  --selection-bg: #4A4A4A;
+  --scroll-thumb-hover: #8A8A8A;
+}
+
+/* Swatch for the original workbench look in the Appearance panel. */
+.theme-swatch[data-theme="workbench"] {
+  --bg-canvas: #09090d;
+  --bg-surface: #14131f;
+  --fg-primary: #f2f0fa;
+  --accent: #7c3aed;
 }

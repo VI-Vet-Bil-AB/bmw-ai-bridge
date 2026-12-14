@@ -54,6 +54,7 @@
         <button id="btn-mode-observer" class="seg-btn active" type="button" aria-pressed="true" data-i18n="mode_observer">Obserwator</button>
         <button id="btn-mode-live" class="seg-btn" type="button" aria-pressed="false" data-i18n="mode_live">Odczyt live</button>
       </div>
+      <button id="btn-appearance" class="btn btn-sm" type="button" aria-haspopup="dialog" data-i18n="appearance_btn">Wygląd</button>
       <div class="segmented" role="group" aria-label="Language / Język / Språk">
         <button id="btn-lang-pl" class="seg-btn active" type="button" aria-pressed="true">PL</button>
         <button id="btn-lang-en" class="seg-btn" type="button" aria-pressed="false">EN</button>
@@ -513,6 +514,29 @@
       <button class="btn btn-sm" id="media-dialog-close" type="button">Zamknij</button>
     </div>
     <div class="dialog-stage" id="media-dialog-stage"></div>
+  </dialog>
+
+  <!-- APPEARANCE PANEL: visual preference only, stored in this browser. No vehicle or server call. -->
+  <dialog class="appearance-dialog" id="appearance-dialog" aria-labelledby="appearance-title">
+    <div class="dialog-head">
+      <span id="appearance-title" data-i18n="appearance_title">Wygląd</span>
+      <button class="btn btn-sm" id="appearance-close" type="button" data-i18n="appearance_close">Zamknij</button>
+    </div>
+    <div class="appearance-body">
+      <fieldset>
+        <legend data-i18n="appearance_preset">Motyw</legend>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="default" /><span class="theme-swatch" data-theme="workbench" aria-hidden="true"><i></i><i></i><i></i></span><span data-i18n="appearance_default">Workbench</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="vvb" /><span class="theme-swatch" data-theme="vvb" aria-hidden="true"><i></i><i></i><i></i></span><span>VVB Workshop</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="neutral" /><span class="theme-swatch" data-theme="neutral" aria-hidden="true"><i></i><i></i><i></i></span><span>Neutral</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="daylight" /><span class="theme-swatch" data-theme="daylight" aria-hidden="true"><i></i><i></i><i></i></span><span>Daylight</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="graphite" /><span class="theme-swatch" data-theme="graphite" aria-hidden="true"><i></i><i></i><i></i></span><span>Graphite</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="pitwall" /><span class="theme-swatch" data-theme="pitwall" aria-hidden="true"><i></i><i></i><i></i></span><span>Pit wall</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="contrast" /><span class="theme-swatch" data-theme="contrast" aria-hidden="true"><i></i><i></i><i></i></span><span>High contrast</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="nordic" /><span class="theme-swatch" data-theme="nordic" aria-hidden="true"><i></i><i></i><i></i></span><span>Nordic steel</span></label>
+        <label class="theme-option"><input type="radio" name="ui-theme" value="night" /><span class="theme-swatch" data-theme="night" aria-hidden="true"><i></i><i></i><i></i></span><span>Night shift</span></label>
+      </fieldset>
+      <p class="appearance-note" data-i18n="appearance_note">Kolory bezpieczeństwa są zablokowane. Ustawienie zapisuje się tylko w tej przeglądarce.</p>
+    </div>
   </dialog>
 
   <script src="app.js"></script>

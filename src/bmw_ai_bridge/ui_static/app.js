@@ -174,6 +174,7 @@
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.querySelector("dialog[open]")) return; // keep shortcuts out of modal dialogs
     const idx = Number(e.key) - 1;
     if (idx >= 0 && idx < TAB_ORDER.length) {
       switchTab(TAB_ORDER[idx]);
@@ -1033,11 +1034,12 @@
       canvas.height = h * dpr;
     }
     const ctx = canvas.getContext("2d");
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     // Subtle horizontal gridlines with axis ticks
-    ctx.strokeStyle = "#1e1c30";
+    ctx.strokeStyle = cssVar("--border", "#1e1c30");
     ctx.lineWidth = 1;
     ctx.setLineDash([]);
     for (let i = 1; i <= 4; i++) {
@@ -1050,7 +1052,7 @@
 
     const pts = state.samples;
     if (pts.length < 2) {
-      ctx.fillStyle = "#948db3";
+      ctx.fillStyle = cssVar("--fg-muted", "#948db3");
       ctx.font = '13px "IBM Plex Sans", sans-serif';
       ctx.fillText("Oczekiwanie na próbki telemetrii (uruchom odczyt lub symulację biurkową).", 16, h / 2);
       return;
@@ -1109,15 +1111,23 @@
     });
   }
 
+  // Chart colours follow the active theme tokens (Appearance panel).
+  function cssVar(name, fallback) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+
   function drawAllCharts() {
+    const cAccent = cssVar("--chart-rpm", "") || cssVar("--accent-hi", "#a78bfa");
+    const cInfo = cssVar("--cyan", "#38bdf8");
     drawChart("chart-speed-rpm", [
-      { key: "rpm",   min: 0, max: 7500, color: "#a78bfa", unit: "rpm",  dash: [] },
-      { key: "speed", min: 0, max: 280,  color: "#38bdf8", unit: "km/h", dash: [6, 4] },
+      { key: "rpm",   min: 0, max: 7500, color: cAccent, unit: "rpm",  dash: [] },
+      { key: "speed", min: 0, max: 280,  color: cInfo, unit: "km/h", dash: [6, 4] },
     ]);
     drawChart("chart-boost-temp", [
-      { key: "boost",   min: -0.8, max: 2.2, color: "#a78bfa", unit: "bar", decimals: 2, dash: [] },
-      { key: "oil",     min: 40,   max: 140, color: "#fbbf24", unit: "°C",  decimals: 0, dash: [6, 4] },
-      { key: "coolant", min: 40,   max: 140, color: "#34d399", unit: "°C",  decimals: 0, dash: [2, 3] },
+      { key: "boost",   min: -0.8, max: 2.2, color: cAccent, unit: "bar", decimals: 2, dash: [] },
+      { key: "oil",     min: 40,   max: 140, color: cssVar("--warn", "#fbbf24"), unit: "°C",  decimals: 0, dash: [6, 4] },
+      { key: "coolant", min: 40,   max: 140, color: cssVar("--ok", "#34d399"), unit: "°C",  decimals: 0, dash: [2, 3] },
     ]);
   }
   window.addEventListener("resize", drawAllCharts);
@@ -1694,6 +1704,12 @@
   const UI_I18N = {
     pl: {
       readonly_tag: "Tylko odczyt",
+      appearance_btn: "Wygląd",
+      appearance_title: "Wygląd",
+      appearance_close: "Zamknij",
+      appearance_preset: "Motyw",
+      appearance_default: "Workbench (domyślny)",
+      appearance_note: "Kolory bezpieczeństwa są zablokowane i motyw ich nie zmienia. Ustawienie zapisuje się tylko w tej przeglądarce, nic nie jest wysyłane do pojazdu.",
       no_session: "Brak sesji",
       lbl_connection: "Połączenie",
       lbl_rpm: "Obroty",
@@ -1772,6 +1788,12 @@
     },
     en: {
       readonly_tag: "Read-Only",
+      appearance_btn: "Appearance",
+      appearance_title: "Appearance",
+      appearance_close: "Close",
+      appearance_preset: "Theme",
+      appearance_default: "Workbench (default)",
+      appearance_note: "Safety colours are locked and a theme cannot change them. The setting is stored in this browser only; nothing is sent to the vehicle.",
       no_session: "No session",
       lbl_connection: "Connection",
       lbl_rpm: "RPM",
@@ -1850,6 +1872,12 @@
     },
     sv: {
       readonly_tag: "Endast läsning",
+      appearance_btn: "Utseende",
+      appearance_title: "Utseende",
+      appearance_close: "Stäng",
+      appearance_preset: "Tema",
+      appearance_default: "Workbench (standard)",
+      appearance_note: "Säkerhetsfärgerna är låsta och ändras inte av ett tema. Inställningen sparas bara i den här webbläsaren, inget skickas till bilen.",
       no_session: "Ingen session",
       lbl_connection: "Anslutning",
       lbl_rpm: "Varvtal",
@@ -1960,7 +1988,38 @@
 
   Object.keys(UI_I18N).forEach((code) => $(`#btn-lang-${code}`)?.addEventListener("click", () => applyUiLang(code)));
 
+  // ------------------------------------------------------------------------
+  // Appearance panel: visual theme only. Stored in localStorage, never sent
+  // to the server or the vehicle. Mode follows the preset (docs/design/README.md).
+  // ------------------------------------------------------------------------
+  const UI_THEMES = {
+    vvb: "dark", neutral: "dark", daylight: "light", graphite: "dark",
+    pitwall: "dark", contrast: "dark", nordic: "dark", night: "dark",
+  };
+  function applyUiTheme(theme, redraw = true) {
+    const eff = Object.prototype.hasOwnProperty.call(UI_THEMES, theme) ? theme : "default";
+    const root = document.documentElement;
+    if (eff === "default") {
+      root.removeAttribute("data-theme");
+      root.removeAttribute("data-mode");
+    } else {
+      root.setAttribute("data-theme", eff);
+      root.setAttribute("data-mode", UI_THEMES[eff]);
+    }
+    try { localStorage.setItem("bmw_bridge_theme", eff); } catch (_) {}
+    $$('input[name="ui-theme"]').forEach((r) => { r.checked = r.value === eff; });
+    if (redraw) drawAllCharts();
+  }
+  const appearanceDialog = $("#appearance-dialog");
+  $("#btn-appearance")?.addEventListener("click", () => appearanceDialog?.showModal());
+  $("#appearance-close")?.addEventListener("click", () => appearanceDialog?.close());
+  appearanceDialog?.addEventListener("click", (e) => { if (e.target === appearanceDialog) appearanceDialog.close(); });
+  $$('input[name="ui-theme"]').forEach((r) => r.addEventListener("change", () => applyUiTheme(r.value)));
+
   async function boot() {
+    let savedTheme = "default";
+    try { savedTheme = localStorage.getItem("bmw_bridge_theme") || "default"; } catch (_) {}
+    applyUiTheme(savedTheme, false); // charts are drawn after the first /api/state snapshot
     let savedLang = "pl";
     try { savedLang = localStorage.getItem("bmw_bridge_lang") || "pl"; } catch (_) {}
     applyUiLang(savedLang);
