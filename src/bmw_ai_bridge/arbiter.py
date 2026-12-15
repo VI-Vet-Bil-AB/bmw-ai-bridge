@@ -82,9 +82,10 @@ def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
         fields = rows[0] if rows else []
         if not fields or fields[0].strip().lower() != image.lower():
             continue
-        if len(fields) < 2 or not fields[1].strip().isdigit():
+        pid_text = fields[1].strip() if len(fields) >= 2 else ""
+        if not (pid_text.isascii() and pid_text.isdigit()):
             return None
-        pids.add(int(fields[1]))
+        pids.add(int(pid_text))
     return pids
 
 
@@ -102,11 +103,9 @@ def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
         cols = line.split()
         if not cols or cols[0].upper() != "TCP":
             continue
-        tcp_rows += 1
         if len(cols) < 4:
-            if suffix in line:
-                return None
-            continue
+            return None  # a truncated TCP record: the table cannot be trusted
+        tcp_rows += 1
         if not cols[2].endswith(suffix):
             continue
         try:
@@ -166,7 +165,8 @@ def _klartext_mcp_connected(tasklist_csv: str) -> tuple[bool | None, str]:
         return None, tasklist_after
     if port_pids & (mcp_before | mcp_after):
         return True, tasklist_after
-    if port_pids and mcp_after != mcp_before:
+    if mcp_after != mcp_before:
+        # A klartext-mcp started or restarted around the socket snapshot: its sockets were never seen.
         return None, tasklist_after
     return False, tasklist_after
 
@@ -1875,7 +1875,7 @@ class VehicleBusArbiter:
             return {"state": "unknown", "processes": [], "error": "Failed to inspect TCP connections of running klartext-mcp.exe."}
         # Also detect standalone E-Sys Batch JVM (java.exe/javaw.exe running E-Sys, excluding our EsysPsdzWorker
         # and optionally our own managed Batch Server PID/PPID)
-        if '"java.exe"' in lower_out or '"javaw.exe"' in lower_out:
+        if any(f'"{jvm}"' in snapshot for jvm in ("java.exe", "javaw.exe") for snapshot in (lower_out, lower_after)):
             esys_jvm = (
                 _has_live_esys_java_process(
                     exclude_pids=exclude_esys_pids,

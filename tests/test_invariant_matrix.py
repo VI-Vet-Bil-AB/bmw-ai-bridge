@@ -3807,6 +3807,33 @@ def test_klartext_mcp_pid_change_without_a_match_is_unknown(monkeypatch: pytest.
     assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "unknown"
 
 
+def test_netstat_without_a_tcp_table_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    tl = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    for netstat in ("The requested operation requires elevation.\n", "  TCP\n"):
+        monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs(tl, netstat))
+        assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "unknown", netstat
+
+
+def test_klartext_mcp_restart_with_only_unrelated_sockets_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The new klartext-mcp PID was never checked for sockets, so its state is not known."""
+    before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    after = _TL_IDLE + '"klartext-mcp.exe","5151","Console","1","9,000 K"\n'
+    netstat = "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\n"
+    monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs([before, after], netstat))
+    assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "unknown"
+
+
+def test_esys_jvm_seen_only_in_the_later_tasklist_is_inspected(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    after = before + '"javaw.exe","7000","Console","1","90,000 K"\n'
+    netstat = "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\n"
+    monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs([before, after], netstat))
+    monkeypatch.setattr(_arb_mod, "_has_live_esys_java_process", lambda **_kw: True)
+    state = _arb_mod.VehicleBusArbiter.external_bus_state()
+    assert state["state"] == "present"
+    assert "E-Sys(java.exe)" in state["processes"]
+
+
 def test_holder_started_during_the_check_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
     """A klartext CLI that appears in the tasklist taken after netstat still blocks."""
     before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
@@ -3827,7 +3854,8 @@ def test_holder_started_during_the_check_is_seen(monkeypatch: pytest.MonkeyPatch
         ('"klartext-mcp.exe",', ""),
         ('"klartext-mcp.exe","9', ""),
         # netstat printed something that is not a TCP table.
-        ('"klartext-mcp.exe","900","Console","1","9,000 K"', "The requested operation requires elevation.\n"),
+        ('"klartext-mcp.exe","900","Console","1","9,000 K"', "TCP\n"),
+        ('"klartext-mcp.exe","\u00b9","Console","1","9,000 K"', ""),
         # Connection to the car without a readable owning PID.
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED\n"),
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     EN ATTENTE     x\n"),
@@ -3838,7 +3866,11 @@ def test_klartext_mcp_unreadable_rows_are_never_clear(
     monkeypatch: pytest.MonkeyPatch, tasklist_row: str, netstat_row: str
 ) -> None:
     tl = _TL_IDLE + tasklist_row + "\n"
-    netstat = "  Proto  Local Address          Foreign Address        State           PID\n" + netstat_row
+    # A valid unrelated listener, so only the malformed row can make the answer unknown.
+    netstat = (
+        "  Proto  Local Address          Foreign Address        State           PID\n"
+        "  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1000\n" + netstat_row
+    )
     monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs(tl, netstat))
     assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "unknown"
 
