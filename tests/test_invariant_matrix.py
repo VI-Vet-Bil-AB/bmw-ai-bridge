@@ -3790,12 +3790,44 @@ def test_klartext_mcp_restart_between_snapshots_is_seen(monkeypatch: pytest.Monk
     assert "klartext-mcp.exe (connected)" in state["processes"]
 
 
+def test_klartext_mcp_restart_after_netstat_is_still_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """netstat saw the old PID, the later tasklist only the new one: still connected, never clear."""
+    before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    after = _TL_IDLE + '"klartext-mcp.exe","5151","Console","1","9,000 K"\n'
+    netstat = "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED     900\n"
+    monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs([before, after], netstat))
+    assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "present"
+
+
+def test_klartext_mcp_pid_change_without_a_match_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    after = _TL_IDLE + '"klartext-mcp.exe","5151","Console","1","9,000 K"\n'
+    netstat = "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED     7777\n"
+    monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs([before, after], netstat))
+    assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "unknown"
+
+
+def test_holder_started_during_the_check_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A klartext CLI that appears in the tasklist taken after netstat still blocks."""
+    before = _TL_IDLE + '"klartext-mcp.exe","900","Console","1","9,000 K"\n'
+    after = before + '"klartext.exe","6000","Console","1","5,000 K"\n'
+    netstat = "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED     6000\n"
+    monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs([before, after], netstat))
+    state = _arb_mod.VehicleBusArbiter.external_bus_state()
+    assert state["state"] == "present"
+    assert "klartext.exe" in state["processes"]
+
+
 @pytest.mark.parametrize(
     ("tasklist_row", "netstat_row"),
     [
         # klartext-mcp row whose PID cannot be read.
         ('"klartext-mcp.exe","","Console","1","9,000 K"', ""),
         ('"klartext-mcp.exe"', ""),
+        ('"klartext-mcp.exe",', ""),
+        ('"klartext-mcp.exe","9', ""),
+        # netstat printed something that is not a TCP table.
+        ('"klartext-mcp.exe","900","Console","1","9,000 K"', "The requested operation requires elevation.\n"),
         # Connection to the car without a readable owning PID.
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED\n"),
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     EN ATTENTE     x\n"),

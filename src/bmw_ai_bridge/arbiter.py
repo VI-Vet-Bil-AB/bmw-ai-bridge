@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import ctypes
 import json
 import math
@@ -67,17 +68,23 @@ _WIN_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
     """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive).
 
-    None when a row names `image` but its PID cannot be read: an unreadable holder is not an absent one.
+    None when a row names `image` but cannot be parsed or has no numeric PID: an unreadable
+    holder is not an absent one.
     """
     pids: set[int] = set()
     for line in tasklist_csv.splitlines():
-        fields = line.strip().split('","')
-        if fields[0].strip('"').lower() != image.lower():
+        if image.lower() not in line.lower():
             continue
         try:
-            pids.add(int(fields[1].strip('"')))
-        except (IndexError, ValueError):
+            rows = list(csv.reader([line.strip()], strict=True))
+        except csv.Error:
             return None
+        fields = rows[0] if rows else []
+        if not fields or fields[0].strip().lower() != image.lower():
+            continue
+        if len(fields) < 2 or not fields[1].strip().isdigit():
+            return None
+        pids.add(int(fields[1]))
     return pids
 
 
@@ -90,10 +97,12 @@ def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
     """
     pids: set[int] = set()
     suffix = f":{port}"
+    tcp_rows = 0
     for line in netstat_out.splitlines():
         cols = line.split()
         if not cols or cols[0].upper() != "TCP":
             continue
+        tcp_rows += 1
         if len(cols) < 4:
             if suffix in line:
                 return None
@@ -106,7 +115,8 @@ def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
             return None
         if pid != 0:
             pids.add(pid)
-    return pids
+    # Windows always lists listening TCP sockets; output without a single TCP row is not a table.
+    return pids if tcp_rows else None
 
 
 def _run_quiet(args: list[str]) -> str | None:
@@ -128,32 +138,37 @@ def _run_quiet(args: list[str]) -> str | None:
     return proc.stdout
 
 
-def _klartext_mcp_connected(tasklist_csv: str) -> bool | None:
-    """True if a running klartext-mcp.exe has a connection to the car's port 6801; None if unknown.
+def _klartext_mcp_connected(tasklist_csv: str) -> tuple[bool | None, str]:
+    """Whether a running klartext-mcp.exe has a connection to the car's port 6801.
 
-    The owners of port-6801 connections are matched against a tasklist taken AFTER netstat, so a
-    klartext-mcp that restarted between the two snapshots is still recognised by its new PID.
+    Returns (True | False | None-if-unknown, tasklist taken after netstat or ""). Port owners are
+    matched against the tasklists taken both before and after netstat, so a klartext-mcp that
+    restarted on either side of the socket snapshot is still recognised. If the klartext-mcp PIDs
+    changed between the two tasklists and neither matches, the answer is unknown, not idle. The
+    caller also checks the later tasklist for holders that started meanwhile.
     """
-    mcp_pids = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
-    if mcp_pids is None:
-        return None
-    if not mcp_pids:
-        return False
+    mcp_before = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
+    if mcp_before is None:
+        return None, ""
+    if not mcp_before:
+        return False, ""
     netstat_out = _run_quiet(["netstat", "-ano", "-p", "TCP"])
     if netstat_out is None:
-        return None
+        return None, ""
     port_pids = _pids_connected_to_port(netstat_out, _HSFZ_DIAG_PORT)
     if port_pids is None:
-        return None
-    if not port_pids:
-        return False
+        return None, ""
     tasklist_after = _run_quiet(["tasklist", "/FO", "CSV", "/NH"])
     if tasklist_after is None:
-        return None
-    mcp_pids_after = _pids_for_image(tasklist_after, _KLARTEXT_MCP_IMAGE)
-    if mcp_pids_after is None:
-        return None
-    return bool(port_pids & mcp_pids_after)
+        return None, ""
+    mcp_after = _pids_for_image(tasklist_after, _KLARTEXT_MCP_IMAGE)
+    if mcp_after is None:
+        return None, tasklist_after
+    if port_pids & (mcp_before | mcp_after):
+        return True, tasklist_after
+    if port_pids and mcp_after != mcp_before:
+        return None, tasklist_after
+    return False, tasklist_after
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -1849,7 +1864,11 @@ class VehicleBusArbiter:
             return {"state": "unknown", "processes": [], "error": f"tasklist rc={proc.returncode}"}
         lower_out = proc.stdout.lower()
         found = [name for name in _EXTERNAL_BMW_PROCS if f'"{name.lower()}"' in lower_out]
-        klartext_mcp = _klartext_mcp_connected(proc.stdout)
+        klartext_mcp, tasklist_after = _klartext_mcp_connected(proc.stdout)
+        lower_after = tasklist_after.lower()
+        found += [
+            name for name in _EXTERNAL_BMW_PROCS if name not in found and f'"{name.lower()}"' in lower_after
+        ]
         if klartext_mcp is True:
             found.append(f"{_KLARTEXT_MCP_IMAGE} (connected)")
         elif klartext_mcp is None and not found:
