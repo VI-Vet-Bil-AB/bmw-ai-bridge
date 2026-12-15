@@ -64,49 +64,56 @@ _WIN_DACL_SECURITY_INFORMATION = 0x00000004
 _WIN_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 
-def _pids_for_image(tasklist_csv: str, image: str) -> set[int]:
-    """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive)."""
+def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
+    """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive).
+
+    None when a row names `image` but its PID cannot be read: an unreadable holder is not an absent one.
+    """
     pids: set[int] = set()
     for line in tasklist_csv.splitlines():
         fields = line.strip().split('","')
-        if len(fields) < 2:
+        if fields[0].strip('"').lower() != image.lower():
             continue
-        if fields[0].lstrip('"').lower() == image.lower():
-            try:
-                pids.add(int(fields[1]))
-            except ValueError:
-                continue
+        try:
+            pids.add(int(fields[1].strip('"')))
+        except (IndexError, ValueError):
+            return None
     return pids
 
 
-def _pids_connected_to_port(netstat_out: str, port: int) -> set[int]:
+def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
     """Owning PIDs of TCP connections to remote `port` in `netstat -ano -p TCP` output.
 
-    The state column is ignored because Windows localizes it; closed TIME_WAIT rows belong to PID 0.
+    Columns are proto, local, foreign, state, PID. The state is ignored because Windows localizes it
+    (and a translation may contain spaces), so the PID is read from the last column. Closed TIME_WAIT
+    rows belong to PID 0. None when a row to `port` has no readable PID.
     """
     pids: set[int] = set()
     suffix = f":{port}"
     for line in netstat_out.splitlines():
         cols = line.split()
-        if len(cols) != 5 or cols[0].upper() != "TCP" or not cols[2].endswith(suffix):
+        if not cols or cols[0].upper() != "TCP":
+            continue
+        if len(cols) < 4:
+            if suffix in line:
+                return None
+            continue
+        if not cols[2].endswith(suffix):
             continue
         try:
-            pid = int(cols[4])
+            pid = int(cols[-1])
         except ValueError:
-            continue
+            return None
         if pid != 0:
             pids.add(pid)
     return pids
 
 
-def _klartext_mcp_connected(tasklist_csv: str) -> bool | None:
-    """True if a running klartext-mcp.exe has a connection to the car's port 6801; None if unknown."""
-    mcp_pids = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
-    if not mcp_pids:
-        return False
+def _run_quiet(args: list[str]) -> str | None:
+    """stdout of a short Windows inspection command, or None if it failed or printed nothing."""
     try:
         proc = subprocess.run(
-            ["netstat", "-ano", "-p", "TCP"],
+            args,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -118,7 +125,35 @@ def _klartext_mcp_connected(tasklist_csv: str) -> bool | None:
         return None
     if proc.returncode != 0 or not (proc.stdout or "").strip():
         return None
-    return bool(mcp_pids & _pids_connected_to_port(proc.stdout, _HSFZ_DIAG_PORT))
+    return proc.stdout
+
+
+def _klartext_mcp_connected(tasklist_csv: str) -> bool | None:
+    """True if a running klartext-mcp.exe has a connection to the car's port 6801; None if unknown.
+
+    The owners of port-6801 connections are matched against a tasklist taken AFTER netstat, so a
+    klartext-mcp that restarted between the two snapshots is still recognised by its new PID.
+    """
+    mcp_pids = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
+    if mcp_pids is None:
+        return None
+    if not mcp_pids:
+        return False
+    netstat_out = _run_quiet(["netstat", "-ano", "-p", "TCP"])
+    if netstat_out is None:
+        return None
+    port_pids = _pids_connected_to_port(netstat_out, _HSFZ_DIAG_PORT)
+    if port_pids is None:
+        return None
+    if not port_pids:
+        return False
+    tasklist_after = _run_quiet(["tasklist", "/FO", "CSV", "/NH"])
+    if tasklist_after is None:
+        return None
+    mcp_pids_after = _pids_for_image(tasklist_after, _KLARTEXT_MCP_IMAGE)
+    if mcp_pids_after is None:
+        return None
+    return bool(port_pids & mcp_pids_after)
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
