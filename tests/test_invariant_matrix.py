@@ -3704,17 +3704,20 @@ def test_wave33_to_39_part2_audit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
     assert cs_cat.search(caf_id="000017BE_063_000_001")["matched_count"] == 0
 
 
+@pytest.mark.parametrize("image", ["klartext.exe", "klartext-mcp.exe", "KLARTEXT.EXE"])
+def test_klartext_is_an_external_bus_holder(monkeypatch: pytest.MonkeyPatch, image: str) -> None:
+    """klartext talks HSFZ on tester address 0xF4 (same as ISTA): a running klartext must block the bus."""
+    import subprocess
 
+    assert "klartext.exe" in _arb_mod._EXTERNAL_BMW_PROCS
+    assert "klartext-mcp.exe" in _arb_mod._EXTERNAL_BMW_PROCS
 
+    tasklist_out = f'"System Idle Process","0","Services","0","8 K"\n"{image}","4242","Console","1","12,345 K"\n'
 
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["tasklist"], returncode=0, stdout=tasklist_out, stderr="")
 
-
-
-
-
-
-
-
-
-
-
+    monkeypatch.setattr(_arb_mod.subprocess, "run", fake_run)
+    state = _arb_mod.VehicleBusArbiter.external_bus_state()
+    assert state["state"] == "present"
+    assert any(p.lower() == image.lower() for p in state["processes"])

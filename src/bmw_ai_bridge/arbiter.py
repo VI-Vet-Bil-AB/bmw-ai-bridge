@@ -31,6 +31,10 @@ _EXTERNAL_BMW_PROCS = (
     "WINKFP.exe",
     "NCSExpert.exe",
     "IToolRadar.exe",
+    # klartext (native Rust HSFZ/UDS client + MCP server) uses tester address 0xF4, the same as ISTA,
+    # so responses can be routed to the wrong client if it shares the gateway with any of the above.
+    "klartext.exe",
+    "klartext-mcp.exe",
 )
 
 _DEFAULT_MUTEX_NAME = r"Global\BmwAiBridge_VehicleBus"
