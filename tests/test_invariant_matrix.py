@@ -3853,6 +3853,10 @@ def test_holder_started_during_the_check_is_seen(monkeypatch: pytest.MonkeyPatch
         ('"klartext-mcp.exe"', ""),
         ('"klartext-mcp.exe",', ""),
         ('"klartext-mcp.exe","9', ""),
+        # PID 0 is the System Idle Process; anything above a DWORD is not a Windows PID.
+        ('"klartext-mcp.exe","0","Console","1","9,000 K"', ""),
+        ('"klartext-mcp.exe","4294967296","Console","1","9,000 K"', ""),
+        ('"klartext-mcp.exe","99999999999999999999","Console","1","9,000 K"', ""),
         # netstat printed something that is not a TCP table.
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "TCP\n"),
         ('"klartext-mcp.exe","\u00b9","Console","1","9,000 K"', ""),
@@ -3860,6 +3864,9 @@ def test_holder_started_during_the_check_is_seen(monkeypatch: pytest.MonkeyPatch
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     ESTABLISHED\n"),
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.1.2:50100      169.254.90.33:6801     EN ATTENTE     x\n"),
         ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    169.254.90.33:6801\n"),
+        # A row to another port truncated before its PID still makes the table unreadable.
+        ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING\n"),
+        ('"klartext-mcp.exe","900","Console","1","9,000 K"', "  TCP    0.0.0.0:445            0.0.0.0:0              LISTENING       4294967296\n"),
     ],
 )
 def test_klartext_mcp_unreadable_rows_are_never_clear(

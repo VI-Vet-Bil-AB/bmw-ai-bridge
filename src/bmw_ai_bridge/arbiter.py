@@ -65,6 +65,18 @@ _WIN_DACL_SECURITY_INFORMATION = 0x00000004
 _WIN_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
 
 
+_MAX_WIN_PID = 0xFFFFFFFF
+
+
+def _parse_pid(text: str) -> int | None:
+    """A Windows PID (a DWORD written in ASCII digits), or None if `text` is not one."""
+    text = text.strip()
+    if not (text.isascii() and text.isdigit() and len(text) <= 10):
+        return None
+    pid = int(text)
+    return pid if pid <= _MAX_WIN_PID else None
+
+
 def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
     """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive).
 
@@ -82,10 +94,10 @@ def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
         fields = rows[0] if rows else []
         if not fields or fields[0].strip().lower() != image.lower():
             continue
-        pid_text = fields[1].strip() if len(fields) >= 2 else ""
-        if not (pid_text.isascii() and pid_text.isdigit()):
+        pid = _parse_pid(fields[1]) if len(fields) >= 2 else None
+        if not pid:  # PID 0 is the System Idle Process: never a real holder, never matchable
             return None
-        pids.add(int(pid_text))
+        pids.add(pid)
     return pids
 
 
@@ -94,7 +106,8 @@ def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
 
     Columns are proto, local, foreign, state, PID. The state is ignored because Windows localizes it
     (and a translation may contain spaces), so the PID is read from the last column. Closed TIME_WAIT
-    rows belong to PID 0. None when a row to `port` has no readable PID.
+    rows belong to PID 0. None when any TCP row is incomplete or has no readable PID: a table with
+    an unreadable row cannot prove that nothing holds `port`.
     """
     pids: set[int] = set()
     suffix = f":{port}"
@@ -103,15 +116,13 @@ def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
         cols = line.split()
         if not cols or cols[0].upper() != "TCP":
             continue
-        if len(cols) < 4:
-            return None  # a truncated TCP record: the table cannot be trusted
+        # proto, local, foreign, state (one or more words), PID: anything shorter is truncated.
+        pid = _parse_pid(cols[-1]) if len(cols) >= 5 else None
+        if pid is None:
+            return None  # the table cannot be trusted
         tcp_rows += 1
         if not cols[2].endswith(suffix):
             continue
-        try:
-            pid = int(cols[-1])
-        except ValueError:
-            return None
         if pid != 0:
             pids.add(pid)
     # Windows always lists listening TCP sockets; output without a single TCP row is not a table.
