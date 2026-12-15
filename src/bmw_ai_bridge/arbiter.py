@@ -31,11 +31,15 @@ _EXTERNAL_BMW_PROCS = (
     "WINKFP.exe",
     "NCSExpert.exe",
     "IToolRadar.exe",
-    # klartext (native Rust HSFZ/UDS client + MCP server) uses tester address 0xF4, the same as ISTA,
-    # so responses can be routed to the wrong client if it shares the gateway with any of the above.
+    # klartext CLI (native Rust HSFZ/UDS client) uses tester address 0xF4, the same as ISTA, so responses
+    # can reach the wrong client if it shares the gateway. The CLI only runs while it talks to the car.
     "klartext.exe",
-    "klartext-mcp.exe",
 )
+
+# klartext's MCP server stays loaded in the AI client next to this bridge, so it counts as a bus holder only
+# while it has a TCP connection open to the car's HSFZ diagnostic port (see _klartext_mcp_connected).
+_KLARTEXT_MCP_IMAGE = "klartext-mcp.exe"
+_HSFZ_DIAG_PORT = 6801
 
 _DEFAULT_MUTEX_NAME = r"Global\BmwAiBridge_VehicleBus"
 _WIN_WAIT_OBJECT_0 = 0x00000000
@@ -58,6 +62,63 @@ _WIN_SHARED_DIR_SDDL = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OI
 _WIN_SE_FILE_OBJECT = 1
 _WIN_DACL_SECURITY_INFORMATION = 0x00000004
 _WIN_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+
+
+def _pids_for_image(tasklist_csv: str, image: str) -> set[int]:
+    """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive)."""
+    pids: set[int] = set()
+    for line in tasklist_csv.splitlines():
+        fields = line.strip().split('","')
+        if len(fields) < 2:
+            continue
+        if fields[0].lstrip('"').lower() == image.lower():
+            try:
+                pids.add(int(fields[1]))
+            except ValueError:
+                continue
+    return pids
+
+
+def _pids_connected_to_port(netstat_out: str, port: int) -> set[int]:
+    """Owning PIDs of TCP connections to remote `port` in `netstat -ano -p TCP` output.
+
+    The state column is ignored because Windows localizes it; closed TIME_WAIT rows belong to PID 0.
+    """
+    pids: set[int] = set()
+    suffix = f":{port}"
+    for line in netstat_out.splitlines():
+        cols = line.split()
+        if len(cols) != 5 or cols[0].upper() != "TCP" or not cols[2].endswith(suffix):
+            continue
+        try:
+            pid = int(cols[4])
+        except ValueError:
+            continue
+        if pid != 0:
+            pids.add(pid)
+    return pids
+
+
+def _klartext_mcp_connected(tasklist_csv: str) -> bool | None:
+    """True if a running klartext-mcp.exe has a connection to the car's port 6801; None if unknown."""
+    mcp_pids = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
+    if not mcp_pids:
+        return False
+    try:
+        proc = subprocess.run(
+            ["netstat", "-ano", "-p", "TCP"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    return bool(mcp_pids & _pids_connected_to_port(proc.stdout, _HSFZ_DIAG_PORT))
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -1753,6 +1814,11 @@ class VehicleBusArbiter:
             return {"state": "unknown", "processes": [], "error": f"tasklist rc={proc.returncode}"}
         lower_out = proc.stdout.lower()
         found = [name for name in _EXTERNAL_BMW_PROCS if f'"{name.lower()}"' in lower_out]
+        klartext_mcp = _klartext_mcp_connected(proc.stdout)
+        if klartext_mcp is True:
+            found.append(f"{_KLARTEXT_MCP_IMAGE} (connected)")
+        elif klartext_mcp is None and not found:
+            return {"state": "unknown", "processes": [], "error": "Failed to inspect TCP connections of running klartext-mcp.exe."}
         # Also detect standalone E-Sys Batch JVM (java.exe/javaw.exe running E-Sys, excluding our EsysPsdzWorker
         # and optionally our own managed Batch Server PID/PPID)
         if '"java.exe"' in lower_out or '"javaw.exe"' in lower_out:
