@@ -10126,3 +10126,110 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
 
 
 
+
+
+def test_ui_narration_has_all_three_languages() -> None:
+    """Every cockpit narration carries PL/EN/SV; *_pl stays the Polish text for older clients."""
+    from bmw_ai_bridge.ui_events import narrate_mcp_event
+
+    tools = [
+        "bridge_doctor", "vehicle_discover_enet", "vehicle_connect", "vehicle_safety_preflight",
+        "vehicle_health_report", "vehicle_snapshot_backup", "ista_fault_lookup", "ista_get_document",
+        "ista_wiring_diagram", "ista_search_documents", "ista_vehicle_test", "ista_abl_session",
+        "esys_cafd_inspect_search", "esys_fdl_patch_ncd", "esys_diff_compare", "esys_coding_execute",
+        "esys_tal_execute", "esys_read_vcm", "ediabas_live_telemetry", "ediabas_run_job",
+        "ediabas_clear_faults", "ediabas_sgbd_catalog", "some_unknown_tool",
+    ]
+    results = [
+        None,
+        {"ok": False, "error_code": "ERR_SAFETY_BLOCKED", "blocked_by_safety": True},
+        {"ok": False},
+        {"ok": True, "plan_registered": True, "plan_hash": "abcdef0123456789"},
+        {"ok": False, "bus_latched_unresolved": True},
+    ]
+    for tool in tools:
+        for dry_run in (True, False):
+            for res in results:
+                n = narrate_mcp_event(tool, {"dry_run": dry_run, "ecu": "BDC"}, stage="end" if res else "start", result=res, duration_ms=12)
+                for key in ("title", "detail"):
+                    tr = n[f"{key}_i18n"]
+                    assert set(tr) == {"pl", "en", "sv"}, (tool, key)
+                    assert tr["pl"] == n[f"{key}_pl"], (tool, key)
+                    if tr["pl"]:
+                        assert tr["en"] and tr["sv"], (tool, key)
+                        assert not re.search(r"[ąćęłńśźżĄĆĘŁŃŚŹŻ]", tr["en"] + tr["sv"]), (tool, key, tr)
+
+
+def test_ui_live_state_legacy_file_keeps_persisted_narration(tmp_path):
+    import json as _json
+    from bmw_ai_bridge.ui_events import McpUiEventBus
+
+    bus = McpUiEventBus(tmp_path)
+    bus.state_file.write_text(
+        _json.dumps({"narration_pl": "Ostatnia operacja", "detail_pl": "Szczegóły"}),
+        encoding="utf-8",
+    )
+    state = bus.read_live_state()
+    assert state["narration_pl"] == "Ostatnia operacja"
+    assert state["detail_pl"] == "Szczegóły"
+    assert "narration_i18n" not in state
+    assert "detail_i18n" not in state
+
+
+def test_ui_live_state_persists_translations_round_trip(tmp_path):
+    from bmw_ai_bridge.ui_events import McpUiEventBus
+
+    bus = McpUiEventBus(tmp_path)
+    cid = bus.on_tool_start("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"})
+    bus.on_tool_end(cid, "ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
+    state = McpUiEventBus(tmp_path).read_live_state()
+    assert state["ai_active"] is False
+    assert all(re.search(r"\(\d+(?:\.\d+)? m?s\)$", v) for v in state["detail_i18n"].values()), state["detail_i18n"]
+    for key in ("narration", "detail"):
+        tr = state[f"{key}_i18n"]
+        assert tr["pl"] == state[f"{key}_pl"]
+        assert "EDIABAS" in tr["en"] or key == "detail"
+        assert tr["en"] and tr["sv"]
+
+
+def test_ui_narration_mode_specific_wording() -> None:
+    from bmw_ai_bridge.ui_events import narrate_mcp_event
+
+    def en(tool, kw, res=None):
+        n = narrate_mcp_event(tool, kw, stage="end" if res else "start", result=res, duration_ms=1500)
+        return n["title_i18n"]["en"], n["detail_i18n"]["en"]
+
+    assert en("esys_cafd_inspect_search", {"mode": "delete_name", "caf_id": "000017BE"})[0].startswith("Removing")
+    assert en("esys_cafd_inspect_search", {"mode": "save_name", "caf_id": "000017BE"})[0].startswith("Saving")
+    assert "live" in en("esys_cafd_inspect_search", {"mode": "read_ncd_live", "dry_run": False})[0]
+    assert "offline" in en("esys_cafd_inspect_search", {"mode": "read_ncd_live", "dry_run": True})[1]
+    assert en("esys_fdl_patch_ncd", {"delete_cheat_id": "X1"})[0].startswith("Removing")
+    assert en("esys_fdl_patch_ncd", {"list_cheatsheets": True})[0].startswith("Listing")
+    assert "verified" not in en("esys_fdl_patch_ncd", {"save_cheatsheet": True})[0]
+    assert "restore" in en("esys_svt_tal_calculate", {"idr_mode": "restore_live", "dry_run": False})[0]
+    assert "backup" in en("esys_svt_tal_calculate", {"idr_mode": "backup_live", "dry_run": False})[0]
+    prev = narrate_mcp_event("esys_svt_tal_calculate", {"idr_mode": "restore_live"}, stage="start")
+    assert prev["title_i18n"]["en"].endswith("Preview") and prev["badge"] == "DRY-RUN"
+    for act in ("describe", "edit"):
+        n = narrate_mcp_event("esys_svt_tal_calculate", {"idr_mode": "restore_live", "svt_action": act, "dry_run": False}, stage="start")
+        assert "IDR" not in n["title_i18n"]["en"]
+        assert n["phase"] == "CODING_PREP" and n["badge"] != "LIVE WRITE"
+    assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "delete_cheat_id": "X1"})[0].startswith("Saving")
+    assert en("esys_fdl_patch_ncd", {"save_cheatsheet": True, "list_cheatsheets": True})[0].startswith("Saving")
+    assert en("esys_fdl_patch_ncd", {"delete_cheat_id": "X1", "list_cheatsheets": True})[0].startswith("Removing")
+    assert en("esys_fdl_patch_ncd", {}, {"ok": False, "bus_latched_unresolved": True})[0].startswith("⛔ BUS LATCHED")
+    title, detail = en("ediabas_sgbd_catalog", {"sgbd": "D72N47A0"}, {"ok": True})
+    assert "EDIABAS" in title and detail
+
+
+def test_ui_shield_unknown_external_state_is_not_reported_as_detected() -> None:
+    from bmw_ai_bridge.ui_events import check_ai_priority_shield
+
+    sh = check_ai_priority_shield(
+        None, None, None,
+        arbiter_status={"external_bus_state": {"state": "unknown", "processes": []}, "unresolved_operation": {"active": False}},
+        live_state={},
+    )
+    assert sh["live_polling_allowed"] is False
+    assert "verify" in sh["reason_i18n"]["en"]
+    assert sh["shield_state"] == "UNKNOWN"
