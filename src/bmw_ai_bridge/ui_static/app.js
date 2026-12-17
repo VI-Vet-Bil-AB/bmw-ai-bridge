@@ -70,6 +70,12 @@
     return `<span data-l3-pl="${esc(pl)}" data-l3-en="${esc(en)}" data-l3-sv="${esc(sv ?? en)}">${esc(L(pl, en, sv))}</span>`;
   }
 
+  // Server texts carry *_i18n {pl,en,sv}; older events only have *_pl.
+  function pickI18n(i18n, plText, toolName) {
+    const v = i18n && typeof i18n === "object" ? i18n[state.lang] : null;
+    return typeof v === "string" && v ? cleanUiCopy(v) : localizeNarration(plText, toolName);
+  }
+
   function localizeNarration(plText, toolName) {
     if (state.lang !== "en" && state.lang !== "sv") return cleanUiCopy(plText || "");
     const raw = cleanUiCopy(plText || "");
@@ -262,9 +268,12 @@
   // ------------------------------------------------------------------------
   // Topbar, AI Strip, ECU Matrix, MCP Stream & Safety Render
   // ------------------------------------------------------------------------
-  function showPollingPause(reasonPl) {
+  function showPollingPause(shieldOrText) {
     state.pollingYielded = true;
-    $("#yield-banner-text").textContent = L(reasonPl || "Odczyt live wstrzymany.", "Live read paused.", "Live-läsning pausad.");
+    const sh = shieldOrText && typeof shieldOrText === "object" ? shieldOrText : null;
+    const plText = sh ? sh.reason_pl : shieldOrText;
+    const text = sh?.reason_i18n?.[state.lang] || (state.lang === "pl" ? plText : "");
+    $("#yield-banner-text").textContent = text || L(plText || "Odczyt live wstrzymany.", "Live read paused.", "Live-läsning pausad.");
     $("#yield-banner").classList.remove("hidden");
   }
 
@@ -317,11 +326,11 @@
       };
       $("#shield-text").textContent = `${labels[shState] || shState}${rem}`;
     }
-    sp.title = shield.reason_pl || "";
+    sp.title = shield.reason_i18n?.[state.lang] || shield.reason_pl || "";
 
     // AI-Priority Yield banner
     if (state.pollingActive && !shield.live_polling_allowed) {
-      showPollingPause(shield.reason_pl);
+      showPollingPause(shield);
     } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {
       state.pollingYielded = false;
       $("#yield-banner").classList.add("hidden");
@@ -334,8 +343,8 @@
     strip.classList.toggle("is-active", Boolean(ai.ai_active));
     strip.classList.toggle("is-danger", ai.severity === "danger" || shState === "UNRESOLVED_LATCH");
     $("#ai-phase").textContent = ai.current_phase || "IDLE";
-    $("#ai-narration").textContent = localizeNarration(ai.narration_pl || "Gotowy. Oczekiwanie na polecenie MCP.", ai.current_tool);
-    $("#ai-detail").textContent = localizeNarration(ai.detail_pl || "Nasłuch strumienia MCP w trybie pasywnym.", "");
+    $("#ai-narration").textContent = pickI18n(ai.narration_i18n, ai.narration_pl || "Gotowy. Oczekiwanie na polecenie MCP.", ai.current_tool);
+    $("#ai-detail").textContent = pickI18n(ai.detail_i18n, ai.detail_pl || "Nasłuch strumienia MCP w trybie pasywnym.", "");
     $("#ai-tool").textContent = ai.current_tool || L("brak narzędzia", "no tool", "inget verktyg");
     const badge = $("#ai-badge");
     badge.textContent = ai.badge || L("Czuwanie", "Standby", "Viloläge");
@@ -474,8 +483,8 @@
             <span class="tag tag-${esc(sev)}">${esc(ev.badge || ev.phase || "MCP")}</span>
             <span class="mono" style="font-size:11.5px;color:var(--fg-muted);">${esc(fmtTime(ev.ts))}${dur ? ` (${esc(dur)})` : ""}</span>
           </div>
-          <div class="stream-title">${esc(localizeNarration(ev.title_pl || ev.tool, ev.tool))}</div>
-          ${ev.detail_pl ? `<div class="stream-detail">${esc(localizeNarration(ev.detail_pl, ev.tool))}</div>` : ""}
+          <div class="stream-title">${esc(pickI18n(ev.title_i18n, ev.title_pl || ev.tool, ev.tool))}</div>
+          ${ev.detail_pl ? `<div class="stream-detail">${esc(pickI18n(ev.detail_i18n, ev.detail_pl, ev.tool))}</div>` : ""}
           <div class="stream-meta mono">
             <span>${esc(ev.tool || "")}</span>
             ${ev.target_ecu ? `<span>ECU ${esc(ev.target_ecu)}</span>` : ""}
@@ -1265,7 +1274,7 @@
     let pollStartMs = null;
     try {
       if (state.latest?.shield && !state.latest.shield.live_polling_allowed) {
-        showPollingPause(state.latest.shield.reason_pl);
+        showPollingPause(state.latest.shield);
         return;
       }
       pollStartMs = Date.now();
@@ -1279,8 +1288,9 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
-      if (data._http_status === 409 || data.error_code === "ERR_AI_PRIORITY_YIELD") {
-        showPollingPause(data.error);
+      if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
+        const blocked = data.shield && data.shield.live_polling_allowed === false;
+        showPollingPause(blocked ? data.shield : data.error);
         return;
       }
       if (!data.ok) {
