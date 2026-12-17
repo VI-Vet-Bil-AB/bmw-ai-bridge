@@ -352,9 +352,15 @@
     const callsN = ai.tool_call_count || 0;
     $("#ai-call-count").textContent = L(`${callsN} wywołań`, `${callsN} calls`, `${callsN} anrop`);
 
-    const dmes = (scfg.protected_dme_addresses || ["0x12", "0x13"]).join(" / ");
+    // A missing safety_config field is unknown: never shown as unlocked/green or as a default value (R-2).
+    const dmes = Array.isArray(scfg.protected_dme_addresses) && scfg.protected_dme_addresses.length
+      ? scfg.protected_dme_addresses.join(" / ")
+      : na;
     const dmeLockEl = $("#hero-dme-lock");
-    if (scfg.dme_protection_enabled) {
+    if (typeof scfg.dme_protection_enabled !== "boolean") {
+      dmeLockEl.textContent = L("DME: status nieznany", "DME: status unknown", "DME: status okänd");
+      dmeLockEl.className = "tag tag-warn mono";
+    } else if (scfg.dme_protection_enabled) {
       dmeLockEl.textContent = L(`DME ${dmes} chronione`, `DME ${dmes} protected`, `DME ${dmes} skyddade`);
       dmeLockEl.className = "tag tag-danger mono";
     } else {
@@ -650,18 +656,27 @@
     ];
     $("#arbiter-details").innerHTML = renderKvTable(arbRows);
 
+    // Missing config values are "–", never a default limit, "No", "Blocked" or "Disabled" (R-2).
+    const notConfigured = () => `– (${L("brak w konfiguracji", "not configured", "inte konfigurerat")})`;
+    const volt = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v} V` : notConfigured());
+    const yesNo = (v, yes, no) => (typeof v === "boolean" ? (v ? yes : no) : "–");
+    const dmeAddrs = Array.isArray(scfg.protected_dme_addresses) && scfg.protected_dme_addresses.length
+      ? scfg.protected_dme_addresses.join(", ")
+      : "–";
     const safRows = [
       [
         L("Ochrona DME / DDE", "DME / DDE protection", "DME-/DDE-skydd"),
-        scfg.dme_protection_enabled
-          ? L(`Aktywna (${(scfg.protected_dme_addresses || []).join(", ")})`, `Active (${(scfg.protected_dme_addresses || []).join(", ")})`, `Aktivt (${(scfg.protected_dme_addresses || []).join(", ")})`)
-          : L("Wyłączona — pełny dostęp", "Disabled — full access", "Avstängt – full åtkomst"),
+        yesNo(
+          scfg.dme_protection_enabled,
+          L(`Aktywna (${dmeAddrs})`, `Active (${dmeAddrs})`, `Aktivt (${dmeAddrs})`),
+          L("Wyłączona — pełny dostęp", "Disabled — full access", "Avstängt – full åtkomst"),
+        ),
       ],
-      [L("Minimalne napięcie (kodowanie)", "Minimum voltage (coding)", "Minsta spänning (kodning)"), `${scfg.min_voltage_coding_v ?? 12.2} V`],
-      [L("Minimalne napięcie (flash)", "Minimum voltage (flash)", "Minsta spänning (flash)"), `${scfg.min_voltage_flash_v ?? 13.2} V`],
-      [L("Wymagany Golden Backup", "Golden Backup required", "Golden Backup krävs"), scfg.require_golden_backup ? L("Tak", "Yes", "Ja") : L("Nie", "No", "Nej")],
-      [L("Wymagana świeża telemetria", "Fresh telemetry required", "Färsk telemetri krävs"), scfg.require_measured_telemetry_for_live_writes ? L("Tak (RPM=0, 0 km/h)", "Yes (RPM=0, 0 km/h)", "Ja (RPM=0, 0 km/h)") : L("Nie", "No", "Nej")],
-      [L("Mutujący TestAutomation", "Mutating TestAutomation", "Muterande TestAutomation"), scfg.allow_mutating_test_automation ? L("Dozwolony", "Allowed", "Tillåten") : L("Zablokowany", "Blocked", "Blockerad")],
+      [L("Minimalne napięcie (kodowanie)", "Minimum voltage (coding)", "Minsta spänning (kodning)"), volt(scfg.min_voltage_coding_v)],
+      [L("Minimalne napięcie (flash)", "Minimum voltage (flash)", "Minsta spänning (flash)"), volt(scfg.min_voltage_flash_v)],
+      [L("Wymagany Golden Backup", "Golden Backup required", "Golden Backup krävs"), yesNo(scfg.require_golden_backup, L("Tak", "Yes", "Ja"), L("Nie", "No", "Nej"))],
+      [L("Wymagana świeża telemetria", "Fresh telemetry required", "Färsk telemetri krävs"), yesNo(scfg.require_measured_telemetry_for_live_writes, L("Tak (RPM=0, 0 km/h)", "Yes (RPM=0, 0 km/h)", "Ja (RPM=0, 0 km/h)"), L("Nie", "No", "Nej"))],
+      [L("Mutujący TestAutomation", "Mutating TestAutomation", "Muterande TestAutomation"), yesNo(scfg.allow_mutating_test_automation, L("Dozwolony", "Allowed", "Tillåten"), L("Zablokowany", "Blocked", "Blockerad"))],
     ];
     $("#safety-details").innerHTML = renderKvTable(safRows);
 
