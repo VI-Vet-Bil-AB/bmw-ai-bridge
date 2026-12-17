@@ -10233,3 +10233,15 @@ def test_ui_shield_unknown_external_state_is_not_reported_as_detected() -> None:
     assert sh["live_polling_allowed"] is False
     assert "verify" in sh["reason_i18n"]["en"]
     assert sh["shield_state"] == "UNKNOWN"
+
+
+def test_ui_safety_config_missing_values_are_not_defaulted() -> None:
+    """R-2: a missing SafetyGate config value is shown as "–", never as a default limit or as unlocked."""
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    # No hardcoded fallback limits or DME addresses for values the server did not send.
+    assert "?? 12.2" not in app_js and "?? 13.2" not in app_js
+    assert 'protected_dme_addresses || ["0x12", "0x13"]' not in app_js
+    # Unknown DME state has its own warning label in all three languages instead of "full access".
+    assert 'typeof scfg.dme_protection_enabled !== "boolean"' in app_js
+    assert '"DME: status nieznany", "DME: status unknown", "DME: status okänd"' in app_js
+    assert '"brak w konfiguracji", "not configured", "inte konfigurerat"' in app_js
