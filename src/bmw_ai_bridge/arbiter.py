@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import ctypes
 import json
 import math
@@ -31,7 +32,15 @@ _EXTERNAL_BMW_PROCS = (
     "WINKFP.exe",
     "NCSExpert.exe",
     "IToolRadar.exe",
+    # klartext CLI (native Rust HSFZ/UDS client) uses tester address 0xF4, the same as ISTA, so responses
+    # can reach the wrong client if it shares the gateway. The CLI only runs while it talks to the car.
+    "klartext.exe",
 )
+
+# klartext's MCP server stays loaded in the AI client next to this bridge, so it counts as a bus holder only
+# while it has a TCP connection open to the car's HSFZ diagnostic port (see _klartext_mcp_connected).
+_KLARTEXT_MCP_IMAGE = "klartext-mcp.exe"
+_HSFZ_DIAG_PORT = 6801
 
 _DEFAULT_MUTEX_NAME = r"Global\BmwAiBridge_VehicleBus"
 _WIN_WAIT_OBJECT_0 = 0x00000000
@@ -54,6 +63,123 @@ _WIN_SHARED_DIR_SDDL = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;OW)(A;OI
 _WIN_SE_FILE_OBJECT = 1
 _WIN_DACL_SECURITY_INFORMATION = 0x00000004
 _WIN_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+
+
+_MAX_WIN_PID = 0xFFFFFFFF
+
+
+def _parse_pid(text: str) -> int | None:
+    """A Windows PID (a DWORD written in ASCII digits), or None if `text` is not one."""
+    text = text.strip()
+    if not (text.isascii() and text.isdigit() and len(text) <= 10):
+        return None
+    pid = int(text)
+    return pid if pid <= _MAX_WIN_PID else None
+
+
+def _pids_for_image(tasklist_csv: str, image: str) -> set[int] | None:
+    """PIDs of `image` in `tasklist /FO CSV /NH` output (case-insensitive).
+
+    None when a row names `image` but cannot be parsed or has no numeric PID: an unreadable
+    holder is not an absent one.
+    """
+    pids: set[int] = set()
+    for line in tasklist_csv.splitlines():
+        if image.lower() not in line.lower():
+            continue
+        try:
+            rows = list(csv.reader([line.strip()], strict=True))
+        except csv.Error:
+            return None
+        fields = rows[0] if rows else []
+        if not fields or fields[0].strip().lower() != image.lower():
+            continue
+        pid = _parse_pid(fields[1]) if len(fields) >= 2 else None
+        if not pid:  # PID 0 is the System Idle Process: never a real holder, never matchable
+            return None
+        pids.add(pid)
+    return pids
+
+
+def _pids_connected_to_port(netstat_out: str, port: int) -> set[int] | None:
+    """Owning PIDs of TCP connections to remote `port` in `netstat -ano -p TCP` output.
+
+    Columns are proto, local, foreign, state, PID. The state is ignored because Windows localizes it
+    (and a translation may contain spaces), so the PID is read from the last column. Closed TIME_WAIT
+    rows belong to PID 0. None when any TCP row is incomplete or has no readable PID: a table with
+    an unreadable row cannot prove that nothing holds `port`.
+    """
+    pids: set[int] = set()
+    suffix = f":{port}"
+    tcp_rows = 0
+    for line in netstat_out.splitlines():
+        cols = line.split()
+        if not cols or cols[0].upper() != "TCP":
+            continue
+        # proto, local, foreign, state (one or more words), PID: anything shorter is truncated.
+        pid = _parse_pid(cols[-1]) if len(cols) >= 5 else None
+        if pid is None:
+            return None  # the table cannot be trusted
+        tcp_rows += 1
+        if not cols[2].endswith(suffix):
+            continue
+        if pid != 0:
+            pids.add(pid)
+    # Windows always lists listening TCP sockets; output without a single TCP row is not a table.
+    return pids if tcp_rows else None
+
+
+def _run_quiet(args: list[str]) -> str | None:
+    """stdout of a short Windows inspection command, or None if it failed or printed nothing."""
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    return proc.stdout
+
+
+def _klartext_mcp_connected(tasklist_csv: str) -> tuple[bool | None, str]:
+    """Whether a running klartext-mcp.exe has a connection to the car's port 6801.
+
+    Returns (True | False | None-if-unknown, tasklist taken after netstat or ""). Port owners are
+    matched against the tasklists taken both before and after netstat, so a klartext-mcp that
+    restarted on either side of the socket snapshot is still recognised. If the klartext-mcp PIDs
+    changed between the two tasklists and neither matches, the answer is unknown, not idle. The
+    caller also checks the later tasklist for holders that started meanwhile.
+    """
+    mcp_before = _pids_for_image(tasklist_csv, _KLARTEXT_MCP_IMAGE)
+    if mcp_before is None:
+        return None, ""
+    if not mcp_before:
+        return False, ""
+    netstat_out = _run_quiet(["netstat", "-ano", "-p", "TCP"])
+    if netstat_out is None:
+        return None, ""
+    port_pids = _pids_connected_to_port(netstat_out, _HSFZ_DIAG_PORT)
+    if port_pids is None:
+        return None, ""
+    tasklist_after = _run_quiet(["tasklist", "/FO", "CSV", "/NH"])
+    if tasklist_after is None:
+        return None, ""
+    mcp_after = _pids_for_image(tasklist_after, _KLARTEXT_MCP_IMAGE)
+    if mcp_after is None:
+        return None, tasklist_after
+    if port_pids & (mcp_before | mcp_after):
+        return True, tasklist_after
+    if mcp_after != mcp_before:
+        # A klartext-mcp started or restarted around the socket snapshot: its sockets were never seen.
+        return None, tasklist_after
+    return False, tasklist_after
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -1749,9 +1875,18 @@ class VehicleBusArbiter:
             return {"state": "unknown", "processes": [], "error": f"tasklist rc={proc.returncode}"}
         lower_out = proc.stdout.lower()
         found = [name for name in _EXTERNAL_BMW_PROCS if f'"{name.lower()}"' in lower_out]
+        klartext_mcp, tasklist_after = _klartext_mcp_connected(proc.stdout)
+        lower_after = tasklist_after.lower()
+        found += [
+            name for name in _EXTERNAL_BMW_PROCS if name not in found and f'"{name.lower()}"' in lower_after
+        ]
+        if klartext_mcp is True:
+            found.append(f"{_KLARTEXT_MCP_IMAGE} (connected)")
+        elif klartext_mcp is None and not found:
+            return {"state": "unknown", "processes": [], "error": "Failed to inspect TCP connections of running klartext-mcp.exe."}
         # Also detect standalone E-Sys Batch JVM (java.exe/javaw.exe running E-Sys, excluding our EsysPsdzWorker
         # and optionally our own managed Batch Server PID/PPID)
-        if '"java.exe"' in lower_out or '"javaw.exe"' in lower_out:
+        if any(f'"{jvm}"' in snapshot for jvm in ("java.exe", "javaw.exe") for snapshot in (lower_out, lower_after)):
             esys_jvm = (
                 _has_live_esys_java_process(
                     exclude_pids=exclude_esys_pids,

@@ -102,3 +102,4 @@ Last reviewed: 2026-12-14.
 | – | Appearance panel and 8 themes in the cockpit | #23 |
 | – | Remaining Polish UI strings translated; missing values shown as `–`; unknown bus and shield never shown as free; synthetic VIN in the ISTA chip | #24 |
 | – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | #26 |
+| R-15 | Bus arbiter treats the klartext CLI, and klartext-mcp while connected to the car, as external bus holders | #27 |
