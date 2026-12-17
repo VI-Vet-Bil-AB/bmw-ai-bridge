@@ -20,13 +20,8 @@ Last reviewed: 2026-12-14.
 ### R-1 Server texts in PL/EN/SV
 - Area: `ui`, `mcp` · Risk: `risk:high`
 - The server sends narration, shield reasons and event details in Polish only (`*_pl` fields).
-- In progress: PR #25 adds `title_i18n`, `detail_i18n`, `narration_i18n` and `reason_i18n` (`{pl, en, sv}`) next to the existing `*_pl` fields.
+- PR #25 (merged) adds `title_i18n`, `detail_i18n`, `narration_i18n` and `reason_i18n` (`{pl, en, sv}`) next to the existing `*_pl` fields.
 - Done when: every user-visible server text has all three languages and the cockpit picks the active one. Known remainder after #25: `auto_follow.title` in `ui_events.py` is still Polish.
-
-### R-2 SafetyGate limits show `–` when config is missing
-- Area: `ui` · Risk: `risk:high`
-- `app.js` falls back to `12.2 V` and `13.2 V` when the server does not send `min_voltage_coding_v` / `min_voltage_flash_v`. The cockpit then shows limits that may not be the ones in force.
-- Done when: a missing limit is shown as `–` with a "not configured" note, never as a default value. Own PR after #25.
 
 ## Next
 
@@ -102,4 +97,5 @@ Last reviewed: 2026-12-14.
 | – | Appearance panel and 8 themes in the cockpit | #23 |
 | – | Remaining Polish UI strings translated; missing values shown as `–`; unknown bus and shield never shown as free; synthetic VIN in the ISTA chip | #24 |
 | – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | #26 |
+| R-2 | SafetyGate limits, DME/DDE lock and other safety settings show `–` (limits with "not configured") when the server does not send them, never a default value or "unlocked" | #PRNUM |
 | R-15 | Bus arbiter treats the klartext CLI, and klartext-mcp while connected to the car, as external bus holders | #27 |
