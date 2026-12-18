@@ -1367,7 +1367,11 @@
         updateInstrument("inst-boost", null, -0.8, 2.2, 2);
         updateInstrument("inst-volt", null, 10.0, 15.5, 2);
         updateInstrument("inst-temp", null, 40, 140, 0);
-        $("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."))}</p></div>`;
+        const ei = data.error_i18n;
+        const errHtml = ei && typeof ei.pl === "string" && typeof ei.en === "string" && typeof ei.sv === "string"
+          ? Lspan(ei.pl, ei.en, ei.sv) // relabelled on a language switch
+          : esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."));
+        $("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;
         if (data.bus_latched_unresolved) stopLivePolling();
         return;
       }

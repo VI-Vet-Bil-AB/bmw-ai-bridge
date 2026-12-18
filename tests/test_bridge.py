@@ -10107,6 +10107,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r_mis = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
     assert r_mis.status_code == 409 and r_mis.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_mis.text
+    assert set(r_mis.json()["error_i18n"]) == {"pl", "en", "sv"}
     assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
     assert arb.last_vehicle().get("vin") == "WBA00000000000000"
     assert not arb.last_vehicle().get("target_ip")
@@ -10359,6 +10360,11 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     poll = js_function("pollLiveOnce")
     guard = "if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;"
     assert poll.index('await fetchJson("/api/live/sample"') < poll.index(guard) < poll.index("pushTelemetryPoint(")
+    # The guard also comes before the yield and error branches, so an old response cannot change the
+    # banner or clear a newer reading.
+    assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")
+    # A translated server error is rendered so that a language switch relabels it.
+    assert "Lspan(ei.pl, ei.en, ei.sv)" in poll
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
