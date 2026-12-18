@@ -10747,16 +10747,17 @@ def test_ui_live_wait_message_behaviour() -> None:
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling();\n"
         "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
         "stopLivePolling(); r.push(grid.innerHTML);\n"  # waiting -> idle
-        "grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"  # reading stays
-        "grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"  # error stays
+        # Stop from an active poll keeps a reading or an error on screen.
+        "startLivePolling(); grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"
+        "startLivePolling(); grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"
         "grid.innerHTML = 'SAMPLE'; startLivePolling(); r.push(grid.innerHTML);\n"  # no latch: history stays
         # Latch -> restart -> stop -> start again: the idle hint never stays while polling is on.
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling(); stopLivePolling(); startLivePolling();\n"
         "r.push(grid.innerHTML.includes('data-live-wait'));\n"
         # A newer vehicle snapshot forces a reset while polling waits: still the wait message, not idle.
-        "resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
+        "grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
         # The same forced reset when polling is off shows the idle hint.
-        "stopLivePolling(); resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
+        "stopLivePolling(); grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
