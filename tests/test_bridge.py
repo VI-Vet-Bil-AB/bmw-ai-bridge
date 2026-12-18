@@ -10079,6 +10079,11 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
                 # A new vehicle_connect clears the context while this poll is still reading.
                 self.mode = "ok"
                 arb.clear_vehicle_context()
+            if self.mode == "clear_then_unresolved":
+                # The context is cleared while this read is in flight, and the read ends UNKNOWN.
+                self.mode = "ok"
+                arb.clear_vehicle_context()
+                return {"ok": False, "process_left_running": True, "execution_state": "UNKNOWN", "pid": 4242}
             if self.mode == "ro_clean_break":
                 return {
                     "ok": False,
@@ -10426,6 +10431,17 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert st4["arbiter"]["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
     st2 = client2.get("/api/state").json()
     assert isinstance(st2["ui_instance"], str) and st2["ui_instance"] and st2["ui_instance"] != inst
+    # 9. A read that ends UNKNOWN always latches the bus. If the context moved on during that read,
+    # its partial readings belong to the old context and are not returned.
+    assert arb.get_unresolved_operation() is None
+    holder[-1].mode = "clear_then_unresolved"
+    r12 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r12.status_code == 503, r12.text
+    d12 = r12.json()
+    assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is True, d12
+    assert d12["readings"] == {} and d12["scalars"] == {}, d12
+    latch = arb.get_unresolved_operation()
+    assert latch and latch.get("active") is True and latch["operation"].startswith("ui_live_"), latch
 
 
 def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(tmp_path):

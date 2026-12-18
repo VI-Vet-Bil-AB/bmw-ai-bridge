@@ -1427,18 +1427,24 @@ def create_ui_app(
                                     error_code=str(raw_unres_ec),
                                     reason=str(raw_unres_err),
                                 )
+                                # The latch above always stays. Its VIN is the vehicle the job was
+                                # sent to (checked just before client.call). If the vehicle context
+                                # changed meanwhile, the partial readings belong to the old context
+                                # and are not returned.
+                                ctx_changed = eff_arbiter.vehicle_context_generation() != expect_gen
                                 return 503, {
                                     "ok": False,
                                     "error_code": "ERR_EXECUTION_STATE_UNKNOWN",
                                     "bus_latched_unresolved": True,
+                                    "vehicle_context_changed": ctx_changed,
                                     "error": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
                                     "error_i18n": {
                                         "pl": "Nie potwierdzono zakończenia zadania EDIABAS; proces może nadal działać. Magistrala zablokowana dla bezpieczeństwa.",
                                         "en": "EDIABAS job completion is unconfirmed; the process may still be running. Bus latched safely.",
                                         "sv": "EDIABAS-jobbet bekräftades inte som avslutat; processen kan fortfarande köra. Bussen är spärrad för säkerhets skull.",
                                     },
-                                    "readings": readings,
-                                    "scalars": scalars,
+                                    "readings": {} if ctx_changed else readings,
+                                    "scalars": {} if ctx_changed else scalars,
                                 }
                             if idx_it + 1 < len(validated_items) and time.monotonic() >= loop_deadline:
                                 budget_exceeded = True
