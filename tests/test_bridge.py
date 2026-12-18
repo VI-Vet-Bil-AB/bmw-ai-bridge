@@ -11313,6 +11313,34 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
     assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", "2,7", "2,7,140", True, True, True, True, False, "same", "b", False]
 
 
+def test_ui_idle_gauges_clear_on_latch_behaviour() -> None:
+    """The idle gauge block of applyStateSnapshot in app.js, run in node with an updateInstrument spy."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the idle gauge behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    guard = "    if (!state.demoTimer && !state.pollingActive) {"
+    assert app_js.count(guard) == 1
+    block = app_js[app_js.index(guard):].split("\n    }\n", 1)[0] + "\n    }"
+    script = (
+        "const calls = [];\n function updateInstrument(id, v) { calls.push([id, v]); }\n"
+        "function idleRun(state, shState, arb, vctx) {\n" + block + "\n }\n"
+        "const vctx = { voltage_v: 12.6, rpm: 800, vehicle_speed_kmh: 5 };\n"
+        "const idle = { demoTimer: null, pollingActive: false, liveLatch: null };\n"
+        "const r = [];\n"
+        "const run = (st, sh, arb) => { calls.length = 0; idleRun(st, sh, arb, vctx); r.push(calls.map((c) => c[1])); };\n"
+        "run(idle, 'SAFE', {});\n"  # no latch: the stored readings are shown
+        "run(idle, 'UNRESOLVED_LATCH', {});\n"  # shield-only latch
+        "run(idle, 'SAFE', { unresolved_operation: { active: true } });\n"  # arbiter-only latch
+        "run({ ...idle, liveLatch: { ts: 1 } }, 'SAFE', {});\n"  # latch seen by this tab
+        "run({ ...idle, pollingActive: true }, 'SAFE', {});\n"  # live polling owns the gauges
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [[12.6, 800, 5], [None, None, None], [None, None, None], [None, None, None], []]
+
+
 def test_ui_live_wait_message_behaviour() -> None:
     """startLivePolling/stopLivePolling in app.js, run in node with a stubbed grid."""
     node_bin = shutil.which("node")
