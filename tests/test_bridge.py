@@ -10297,6 +10297,19 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
     assert arb.last_vehicle().get("interface") == "DCAN"
 
+    # Same VIN on another target or transport: the previous connection's readings are not carried over.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.10", voltage_v=12.6, rpm=0.0, vehicle_speed_kmh=0.0)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11")
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.11"
+    assert all(arb.last_vehicle().get(k) is None for k in ("voltage_v", "rpm", "vehicle_speed_kmh"))
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11", voltage_v=12.6, rpm=0.0)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert all(arb.last_vehicle().get(k) is None for k in ("voltage_v", "rpm"))
+    # The same target keeps them.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", voltage_v=12.6)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert arb.last_vehicle().get("voltage_v") == 12.6
+
     # An update that changes the VIN and then raises still invalidates the saved generation.
     gen_before = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
     with pytest.raises(OverflowError):
@@ -10434,7 +10447,7 @@ def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
     onerror = onerror[: onerror.index("};")]
     assert "state.sseLost = true" in onerror
     assert "applyStateSnapshot(state.latest)" in onerror
-    assert "const st = state.sseLost ? staleView(raw) : raw;" in app_js
+    assert "const st = state.sseLost ? staleView(raw) : behind ? behindView(raw) : raw;" in app_js
     stale = app_js[app_js.index("function staleView"):app_js.index("function applyStateSnapshot")]
     assert "voltage_v: null, rpm: null, vehicle_speed_kmh: null" in stale
     assert 'shield_state: "UNKNOWN"' in stale and "arbiter: {}" in stale
@@ -10507,7 +10520,14 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
-    assert "st.ui_instance, arb.vehicle_context_generation" in snapshot
+    assert 'noteLiveContext(raw.ui_instance, raw.arbiter?.vehicle_context_generation)' in snapshot
+    # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
+    # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
+    assert "if (!behind) state.latest = raw;" in snapshot
+    assert snapshot.index("if (!behind) state.latest = raw;") < snapshot.index("behindView(raw)") < snapshot.index("$(\"#top-vin\")")
+    behind_fn = js_function("behindView")
+    assert 'shield_state: "UNKNOWN"' in behind_fn and "vehicle_context: {}" in behind_fn and "arbiter: {}" in behind_fn
+    assert 'vin: ""' in behind_fn
     assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
@@ -10552,8 +10572,12 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # from the response's own fields.
     resp_ctx = "const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);"
     stale_ctx = 'if (respCtx === "stale") return;'
-    new_ctx = 'if (respCtx === "new") resetTelemetryBuffer("live", true);'
+    new_ctx = 'if (respCtx === "new") {'
     assert poll.index(guard) < poll.index(resp_ctx) < poll.index(stale_ctx) < poll.index(new_ctx)
+    new_branch = poll[poll.index(new_ctx):]
+    new_branch = new_branch[:new_branch.index("\n      }\n")]
+    # The previous telemetry is cleared and the cached (now older) snapshot is redrawn as unknown.
+    assert new_branch.index('resetTelemetryBuffer("live", true);') < new_branch.index("applyStateSnapshot(state.latest);")
     assert poll.index(new_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
     # The guard also comes before the yield and error branches, so an old response cannot change the
     # banner or clear a newer reading.

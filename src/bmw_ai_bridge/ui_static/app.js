@@ -294,10 +294,32 @@
     return { ...st, vehicle_context: vctx, shield, arbiter: {} };
   }
 
+  // A snapshot older than the vehicle context already shown (a live sample advanced it, or the snapshot
+  // was delayed): its vehicle, telemetry, bus lock and shield are shown as unknown until a current one
+  // arrives, so newer gauges are never labelled with the previous vehicle.
+  function behindView(st) {
+    const waiting = {
+      pl: "Stan pojazdu nieaktualny: oczekiwanie na aktualizację",
+      en: "Vehicle state out of date: waiting for an update",
+      sv: "Fordonsläget är inaktuellt: väntar på uppdatering",
+    };
+    const shield = {
+      shield_state: "UNKNOWN",
+      live_polling_allowed: st.shield?.live_polling_allowed,
+      reason_pl: waiting.pl,
+      reason_i18n: waiting,
+    };
+    return { ...st, ai_state: { ...(st.ai_state || {}), vin: "" }, vehicle_context: {}, shield, arbiter: {} };
+  }
+
   function applyStateSnapshot(raw) {
     if (!raw || !raw.ok) return;
-    state.latest = raw;
-    const st = state.sseLost ? staleView(raw) : raw;
+    // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
+    // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
+    const ctxChange = state.sseLost ? "unknown" : noteLiveContext(raw.ui_instance, raw.arbiter?.vehicle_context_generation);
+    const behind = ctxChange === "stale";
+    if (!behind) state.latest = raw;
+    const st = state.sseLost ? staleView(raw) : behind ? behindView(raw) : raw;
 
     const ai = st.ai_state || {};
     const shield = st.shield || {};
@@ -309,11 +331,9 @@
     const na = "–"; // missing value: never 0 (project rule)
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
-    // Live telemetry belongs to one vehicle context. A newer context generation (VIN, target, transport
-    // or a clear) or another server instance clears the previous context's samples; a sample still in
-    // flight for it is dropped by the generation check in pollLiveOnce, so the poll that discovered the
-    // vehicle is not cancelled. An older generation (a replayed or delayed snapshot) is ignored.
-    const ctxChange = noteLiveContext(st.ui_instance, arb.vehicle_context_generation);
+    // A newer context or another server instance clears the previous context's samples; a sample still
+    // in flight for it is dropped by the generation check in pollLiveOnce, so the poll that discovered
+    // the vehicle is not cancelled.
     // A change of the displayed VIN (also the AI-state fallback, which the generation does not cover)
     // starts a new poll generation as well, so a sample in flight for the previous vehicle is discarded.
     const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);
@@ -1394,7 +1414,11 @@
       // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
       if (respCtx === "stale") return;
-      if (respCtx === "new") resetTelemetryBuffer("live", true);
+      if (respCtx === "new") {
+        resetTelemetryBuffer("live", true);
+        // The cached snapshot now describes an older context: show its vehicle details as unknown.
+        if (state.latest) applyStateSnapshot(state.latest);
+      }
       if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
         const blocked = data.shield && data.shield.live_polling_allowed === false;
         showPollingPause(blocked ? data.shield : data.error);

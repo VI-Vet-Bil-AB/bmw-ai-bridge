@@ -2051,6 +2051,18 @@ class VehicleBusArbiter:
             try:
                 if vehicle_changed:
                     self._last_vehicle.clear()
+                elif (new_ip and prev_ip and new_ip != prev_ip) or (
+                    new_if_fam and prev_if_fam and new_if_fam != prev_if_fam
+                ):
+                    # Same VIN on another target or transport: readings from the previous connection are not
+                    # carried over, so a value this update does not supply is unknown, never the old one.
+                    for key in (
+                        "voltage_v", "voltage_updated_mono", "voltage_source",
+                        "rpm", "rpm_updated_mono", "rpm_source",
+                        "vehicle_speed_kmh", "speed_updated_mono", "speed_source",
+                        "gear_position", "gear_updated_mono", "gear_source",
+                    ):
+                        self._last_vehicle.pop(key, None)
 
                 def _valid_finite_num(val: float | None) -> float | None:
                     if val is None or isinstance(val, bool):
