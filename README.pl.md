@@ -13,16 +13,19 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 [![Java](https://img.shields.io/badge/Worker%20PSdZ-Java%2011-ED8B00?style=flat-square&logo=openjdk&logoColor=white)](#architektura)
 [![.NET](https://img.shields.io/badge/Worker%20ISTA-.NET%204.8%20x64-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#architektura)
 [![MCP Tools](https://img.shields.io/badge/MCP-40%20Narzędzi%20%7C%2010%20Zasobów%20%7C%206%20Promptów-10B981?style=flat-square)](#macierz-funkcji)
-[![Tests](https://img.shields.io/badge/Testy%20automatyczne-79%2F79%20OK-22C55E?style=flat-square)](#szybka-instalacja-1-komenda)
 [![Live HIL](https://img.shields.io/badge/Testowane%20na%20żywym%20aucie-BMW%20F48%20(ENET)-0EA5E9?style=flat-square)](#macierz-funkcji)
 [![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN%20%2F%20SV)-6366F1?style=flat-square)](#kokpit-web-ui-zero-write)
 [![License](https://img.shields.io/badge/Licencja-PolyForm%20Noncommercial%201.0.0-F59E0B?style=flat-square)](LICENSE)
 
-[Macierz funkcji](#-macierz-funkcji) • [Architektura](#-architektura) • [Zabezpieczenia](#-jak-działają-zabezpieczenia) • [Szybka instalacja](#-szybka-instalacja-1-komenda) • [Obsługiwane auta i presety](#-obsługiwane-pojazdy-i-presety) • [Roadmapa](#-roadmapa-i-znane-ograniczenia)
+[Macierz funkcji](#-macierz-funkcji) • [Architektura](#-architektura) • [Zabezpieczenia](#-jak-działają-zabezpieczenia) • [Szybka instalacja](#-szybka-instalacja-1-komenda) • [Obsługiwane auta i presety](#-obsługiwane-pojazdy-i-presety) • [Roadmapa](ROADMAP.md) • [Dokumentacja](#dokumentacja)
 
 </div>
 
 ---
+
+> [!NOTE]
+> **O tym repozytorium:**
+> To jest utrzymywana kopia [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge) należąca do Vi Vet Bil AB, używana do wewnętrznej diagnostyki i kodowania w warsztacie na podstawie pisemnej zgody autora. Autor i licencjodawca pozostają bez zmian (zob. [Licencja](#licencja)). Zmiany wprowadzone tutaj to m.in. szwedzki interfejs i README, motywy kolorystyczne kokpitu, brakujące wartości nigdy nie pokazywane jako bezpieczne, zadanie CI dla niezmienników bezpieczeństwa oraz instrukcje dla kontrybutorów i agentów AI. Planowane prace są w [`ROADMAP.md`](ROADMAP.md).
 
 > [!IMPORTANT]
 > **Niezależne warsztaty BMW i użytek komercyjny:**
@@ -30,9 +33,9 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 
 > [!TIP]
 > **Przetestowane na żywym samochodzie (BMW F48 X1 xDrive28i — ENET / BN2020):**
-> Projekt został już sprawdzony na żywym BMW F48 w pełnym zakresie **diagnostyki, live telemetrii, E-Sys/PSdZ VCM/SVT/NCD, Golden Backupu, planów ISTA KB, patchowania/podpisywania FDL i blokad SafetyGate** (**77/77** testów automatycznych na zielono):
+> Projekt został już sprawdzony na żywym BMW F48 w pełnym zakresie **diagnostyki, live telemetrii, E-Sys/PSdZ VCM/SVT/NCD, Golden Backupu, planów ISTA KB, patchowania/podpisywania FDL i blokad SafetyGate**:
 > - **Zweryfikowane na żywym aucie:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` ECU `complete`), `ediabas_live_telemetry` (wszystkie 5 presetów — `54/54` odczytów OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ — VIN, I-Step, FA, SVT `20/20` ECU), `vehicle_snapshot_backup` (`full_backup=True`, zweryfikowane SHA-256 **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + podpisywanie BTLD), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + blokada SafetyGate `< 12.2 V`), `ista_calculate_test_plan` oraz Kokpit Web UI Zero-Write.
-> - **Kolejny krok:** Pierwszy zapis kodowania na żywo (`esys_coding_execute(dry_run=False)`) z podłączonym prostownikiem/zasilaczem. Jeśli na innych seriach/ECU coś zachowa się dziwnie — śmiało [załóż Issue na GitHubie](https://github.com/PolcioHubi/bmw-ai-bridge/issues) i wrzuć logi!
+> - **Kolejny krok:** Pierwszy zapis kodowania na żywo (`esys_coding_execute(dry_run=False)`) z podłączonym prostownikiem/zasilaczem. Jeśli na innych seriach/ECU coś zachowa się dziwnie — śmiało [załóż Issue na GitHubie](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) i wrzuć logi!
 
 > [!NOTE]
 > **Struktura kodu (planowane porządki):**
@@ -75,7 +78,7 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 | ✅ | **Offline Inspektor Tool32 BEST/2** | Podgląd 1 433 plików `.prg` i 433 `.grp` (joby, argumenty, wyniki, tabele) bez podpinania auta (`ediabas_sgbd_catalog`, `ediabas_sgbd_inspect_deep`) |
 | ✅ | **Telemetria Live, Raport Zdrowia i Audyt Przedzakupowy** | Telemetria multi-ECU, pełny raport zdrowia oraz audyt przedzakupowy (liczniki flash, przebieg, ACSM EDR, akumulator) (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
 | ✅ | **Kokpit Web UI Zero-Write (PL / EN / SV)** | Lokalny panel `127.0.0.1:8765`, topologia ECU, przeglądarka SVG i wskaźniki (`bmw_ai_bridge.cli ui`) |
-| ✅ | **Testy na żywym aucie (ENET — Odczyt / Telemetria / Backup)** | Zweryfikowane na żywo na BMW F48 (19/19 ECU, 88/88 odczyty telemetrii w czasie jazdy, backup 22× NCD); testy automatyczne 79/79 OK |
+| ✅ | **Testy na żywym aucie (ENET — Odczyt / Telemetria / Backup)** | Zweryfikowane na żywo na BMW F48 (19/19 ECU, 88/88 odczyty telemetrii w czasie jazdy, backup 22× NCD) |
 | ☐ | **Refaktor struktury na foldery** | Rozbicie dużych plików `server.py` i `EsysPsdzWorker.java` zaraz po testach na aucie |
 
 ---
@@ -152,14 +155,14 @@ Ponieważ `setup.ps1` kompiluje oba workery lokalnie przeciwko plikom zainstalow
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(oprócz zweryfikowanej `4.62.11`)*
 - **Starsze wersje** (np. 32-bitowa ISTA < 4.32 albo starszy E-Sys 3.27–3.40 / 22.x bez nowszych klas PSdZ API jak `SecureDiagnostics` / `SecureCoding` / `SFA`) mogą nie przejść kompilacji `javac` lub różnić się w `TestAutomation.exe`.
 
-Masz inną wersję i trafiłeś na błąd? **[Otwórz zgłoszenie Version Support](https://github.com/PolcioHubi/bmw-ai-bridge/issues/new?template=version_support.md)** i wklej log błędu z `.\setup.ps1` / `doctor` oraz tekstowy raport metadanych z szablonu (`compat_report.txt` — same nazwy klas i sygnatury metod). **Nie wrzucaj żadnych własnościowych plików BMW (`.jar`, `.dll`, `.exe`, `.sqlite`)** — czyste logi i sygnatury z `javap` w zupełności wystarczą, żeby dopisać wsparcie dla Twojej wersji.
+Masz inną wersję i trafiłeś na błąd? **[Otwórz zgłoszenie Version Support](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** i wklej log błędu z `.\setup.ps1` / `doctor` oraz tekstowy raport metadanych z szablonu (`compat_report.txt` — same nazwy klas i sygnatury metod). **Nie wrzucaj żadnych własnościowych plików BMW (`.jar`, `.dll`, `.exe`, `.sqlite`)** — czyste logi i sygnatury z `javap` w zupełności wystarczą, żeby dopisać wsparcie dla Twojej wersji.
 
 ---
 
 ## Szybka instalacja (1 komenda)
 
 ```powershell
-git clone https://github.com/PolcioHubi/bmw-ai-bridge.git
+git clone https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge.git
 cd bmw-ai-bridge
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
@@ -178,7 +181,7 @@ Skrypt `setup.ps1` automatycznie wykrywa ścieżki BMW, tworzy `.venv`, kompiluj
 # Uruchomienie Kokpitu Web UI Zero-Write (http://127.0.0.1:8765)
 .\.venv\Scripts\python.exe -X utf8 -m bmw_ai_bridge.cli ui
 
-# Instalacja opcjonalnych zależności dev/test i pełna suita testów automatycznych (77 testów)
+# Instalacja opcjonalnych zależności dev/test i pełna suita testów automatycznych
 .\.venv\Scripts\pip.exe install -e ".[dev]"
 .\.venv\Scripts\pytest.exe -q
 ```
@@ -187,12 +190,14 @@ Skrypt `setup.ps1` automatycznie wykrywa ścieżki BMW, tworzy `.venv`, kompiluj
 
 ## Kokpit Web UI Zero-Write
 
-Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać z lokalnego, w 100% offline panelu **Zero-Write** z przełącznikiem języka **PL / EN / SV** w górnym menu:
+Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać z lokalnego, w 100% offline panelu **Zero-Write** z przełącznikiem języka **PL / EN / SV** i panelem **Wygląd** w górnym menu:
 
 ![BMW AI Bridge — Przegląd Kokpitu](docs/screenshots/cockpit-overview.png)
 
+Zrzuty ekranu pokazują kokpit bez podłączonego auta, więc wartości na żywo są pokazane jako `–`. Telemetria korzysta z wbudowanej symulacji biurkowej. Nie ma tu żadnych prawdziwych danych pojazdu.
+
 <details>
-<summary><strong>Więcej zrzutów ekranu (Telemetria Live i Katalog Cheat Sheets XML)</strong></summary>
+<summary><strong>Więcej zrzutów ekranu (telemetria, Cheat Sheets E-Sys, bezpieczeństwo, motywy)</strong></summary>
 
 <br/>
 
@@ -202,6 +207,18 @@ Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać
 **E-Sys Offline — 23 przeszukiwalne pliki Cheat Sheets XML i OpenCAFDMap**
 ![BMW AI Bridge — E-Sys Offline Cheat Sheets](docs/screenshots/cockpit-esys-cheatsheets.png)
 
+**Bezpieczeństwo — blokada arbitra magistrali, progi SafetyGate i dziennik audytu**
+![BMW AI Bridge — Bezpieczeństwo](docs/screenshots/cockpit-safety.png)
+
+**Panel Wygląd — 8 motywów, kolory bezpieczeństwa są zablokowane**
+![BMW AI Bridge — Panel Wygląd](docs/screenshots/cockpit-appearance.png)
+
+**Szwedzki interfejs z motywem VVB Workshop**
+![BMW AI Bridge — szwedzki interfejs, motyw VVB Workshop](docs/screenshots/cockpit-overview-sv-vvb.png)
+
+**Motyw Daylight do jasnych warsztatów**
+![BMW AI Bridge — motyw Daylight](docs/screenshots/cockpit-overview-daylight.png)
+
 </details>
 
 - **Przegląd:** Strumień wywołań AI na żywo, topologia sterowników ECU i automatyczny podgląd kontekstu AI.
@@ -209,15 +226,29 @@ Uruchom `bmw_ai_bridge.cli ui` i otwórz `http://127.0.0.1:8765`, aby korzystać
 - **Telemetria:** Wskaźniki na żywo, dwa wykresy w czasie rzeczywistym, stoper 0–100 km/h, symulacja biurkowa i eksport CSV.
 - **E-Sys Offline:** Drzewo SVT, 23 pliki Cheat Sheets XML, przeglądarka OpenCAFDMap, Golden Backupy i słowniki FSC/SFA.
 - **Bezpieczeństwo:** Stan blokady `VehicleBusArbiter`, progi `SafetyGate` i dziennik audytu.
+- **Wygląd:** Domyślny wygląd Workbench oraz 8 motywów kolorystycznych (VVB Workshop, Neutral, Daylight, Graphite, Pit wall, High contrast, Nordic steel, Night shift). Wybór jest zapisywany tylko w przeglądarce. Motyw nie może zmienić kolorów bezpieczeństwa.
+- **Nieznane nigdy nie jest bezpieczne:** Wartość, której kokpit nie ma, jest pokazywana jako `–`, nigdy jako `0`, na zielono ani jako „wolna”. Nieznany stan magistrali jest pokazywany jako ostrzeżenie.
+
+Trwa przeprojektowanie kokpitu, widok po widoku ([`ROADMAP.md`](ROADMAP.md), R-9). Propozycje to makiety, jeszcze niezbudowane: zob. [`docs/design/`](docs/design/README.md#mockups).
 
 ---
 
 ## Roadmapa i znane ograniczenia
 
-- [ ] Pełne testy na żywym pojeździe przez ENET i D-CAN (diagnostyka, Golden Backup, kodowanie FDL, funkcje serwisowe).
-- [ ] Potwierdzenie pełnej współpracy z kolejnymi wersjami **E-Sys** (`26.10.01`, `24.04.00`, `23.10`) oraz **ISTA+ Standalone** (`4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20`).
-- [ ] Refaktor dużych plików `server.py` i `EsysPsdzWorker.java` na przejrzyste podfoldery i moduły zaraz po testach na aucie.
-- [ ] Rozbudowa paczek presetów pod kolejne modele obok uniwersalnych `.grp` i F48.
+Planowane prace, otwarte decyzje i znane ograniczenia, w tym punkty z oryginalnego projektu, są w [`ROADMAP.md`](ROADMAP.md).
+
+---
+
+## Dokumentacja
+
+| Plik | Zawartość |
+|---|---|
+| [`ROADMAP.md`](ROADMAP.md) | Planowane i otwarte prace ze stałymi identyfikatorami |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Jak zaproponować i przetestować zmianę |
+| [`SECURITY.md`](SECURITY.md) | Jak zgłosić podatność |
+| [`AGENTS.md`](AGENTS.md) | Komendy, niezmienniki bezpieczeństwa i zasady dotyczące danych dla agentów AI i ludzi |
+| [`REVIEW.md`](REVIEW.md) | Lista kontrolna przeglądu pull requestów |
+| [`docs/design/`](docs/design/README.md) | System projektowy kokpitu, motywy i makiety przeprojektowania |
 
 ---
 
