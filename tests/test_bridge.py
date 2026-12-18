@@ -10570,11 +10570,22 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # Nor is the connection, and a behind snapshot leaves the pause banner as it is.
     assert '$("#top-iface").textContent = behind ? na :' in snapshot
     banner = snapshot[snapshot.index("// AI-Priority Yield banner"):]
-    assert banner.index("if (behind) {") < banner.index("showPollingPause(shield)")
+    # The behind block heads one else-if chain: a behind snapshot can neither pause nor resume.
+    assert "if (behind) {\n      // unchanged\n    } else if (state.pollingActive && !shield.live_polling_allowed) {\n      showPollingPause(shield);\n    } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {" in banner
+    # A visible pause reason is relabelled on a language switch, independent of the cached snapshot.
+    assert "state.pauseReason = shieldOrText;" in js_function("showPollingPause")
+    assert 'if (state.pollingYielded && !$("#yield-banner").classList.contains("hidden")) showPollingPause(state.pauseReason);' in js_function("applyUiLang")
     # A forced reset also clears the raw readings of the previous source or vehicle.
     reset_fn = js_function("resetTelemetryBuffer")
     force_block = reset_fn[reset_fn.index("if (force ||"):]
-    assert '$("#raw-readings-grid").innerHTML' in force_block and 'data-i18n="empty_telemetry"' in force_block
+    assert '$("#raw-readings-grid").innerHTML = state.liveLatchHtml' in force_block and 'data-i18n="empty_telemetry"' in force_block
+    # A latch notice survives a later forced reset until polling is started again.
+    start_fn = js_function("startLivePolling")
+    assert start_fn.index("state.liveLatchHtml = null;") < start_fn.index('resetTelemetryBuffer("live");')
+    latch_fn = js_function("showLiveLatch")
+    assert "stopLivePolling();" in latch_fn
+    assert "state.liveLatchHtml = liveErrorHtml(data);" in latch_fn
+    assert '$("#raw-readings-grid").innerHTML = state.liveLatchHtml;' in latch_fn
     assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
@@ -10587,7 +10598,10 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     poll_src = js_function("pollLiveOnce")
     unver = poll_src[poll_src.index('if (respCtx === "unknown" && dispatchCtx !=='):]
     unver = unver[:unver.index("\n      }\n")]
-    assert "if (data.bus_latched_unresolved) {" in unver and "stopLivePolling();" in unver and "return;" in unver
+    # Only the latch stops polling here; an ordinary late yield or error leaves the new context alone.
+    latch_if = unver[unver.index("if (data.bus_latched_unresolved) {"):]
+    assert "showLiveLatch(data);" in latch_if[:latch_if.index("}")]
+    assert "stopLivePolling" not in unver and "return;" in unver
     assert poll_src.index("const dispatchCtx =") < poll_src.index('await fetchJson("/api/live/sample"')
     assert poll_src.index('if (respCtx === "unknown" && dispatchCtx !==') < poll_src.index("ERR_AI_PRIORITY_YIELD")
     # Stop and restart share one cancellation: timer, abort and generation bump.
@@ -10622,7 +10636,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A translated server error is rendered so that a language switch relabels it.
     failed = poll[poll.index("if (!data.ok)"):]
     failed = failed[:failed.index("return;")]
-    assert '$("#raw-readings-grid").innerHTML = liveErrorHtml(data);' in failed
+    assert 'if (data.bus_latched_unresolved) showLiveLatch(data);\n        else $("#raw-readings-grid").innerHTML = liveErrorHtml(data);' in failed
+    assert "stopLivePolling" not in failed
     err_fn = js_function("liveErrorHtml")
     assert "const ei = data.error_i18n;" in err_fn
     assert "Lspan(ei.pl, ei.en, ei.sv)" in err_fn
@@ -10630,10 +10645,17 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert "${errHtml}" in err_fn
     # A latch reported after the context changed still says why polling stopped, without readings.
     unknown_branch = poll[poll.index('if (respCtx === "unknown"'):poll.index('if (respCtx === "new")')]
-    assert "stopLivePolling();" in unknown_branch and "liveErrorHtml(data)" in unknown_branch
+    assert "showLiveLatch(data);" in unknown_branch
+    # The latch notice is localized by the server, so liveErrorHtml relabels it on a language switch.
+    server_src = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_server.py").read_text(encoding="utf-8")
+    latch_resp = server_src[server_src.index('"bus_latched_unresolved": True,'):]
+    latch_resp = latch_resp[:latch_resp.index('"readings": readings,')]
+    assert '"error_i18n": {' in latch_resp and '"sv": "EDIABAS-jobbet gav UNKNOWN' in latch_resp and '"pl": "Zadanie EDIABAS' in latch_resp
     # A response from another instance cannot switch instances if a switch happened while it was in flight.
     late = "&& dispatchInstance !== state.liveCtxInstance) return;"
     assert late in poll and poll.index(late) < poll.index(resp_ctx)
+    # The instance is captured before the request, not after the response arrived.
+    assert poll.index("const dispatchInstance = state.liveCtxInstance;") < poll.index('await fetchJson("/api/live/sample"')
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init

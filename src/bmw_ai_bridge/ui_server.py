@@ -1418,6 +1418,11 @@ def create_ui_app(
                                     "error_code": "ERR_EXECUTION_STATE_UNKNOWN",
                                     "bus_latched_unresolved": True,
                                     "error": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
+                                    "error_i18n": {
+                                        "pl": "Zadanie EDIABAS zwróciło stan UNKNOWN; magistrala bezpiecznie zablokowana.",
+                                        "en": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
+                                        "sv": "EDIABAS-jobbet gav UNKNOWN; bussen är spärrad för säkerhets skull.",
+                                    },
                                     "readings": readings,
                                     "scalars": scalars,
                                 }

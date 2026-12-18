@@ -275,6 +275,8 @@
   // ------------------------------------------------------------------------
   function showPollingPause(shieldOrText) {
     state.pollingYielded = true;
+    // Kept so a language switch can relabel the visible pause reason (a behind snapshot does not).
+    state.pauseReason = shieldOrText;
     const sh = shieldOrText && typeof shieldOrText === "object" ? shieldOrText : null;
     const plText = sh ? sh.reason_pl : shieldOrText;
     const text = sh?.reason_i18n?.[state.lang] || (state.lang === "pl" ? plText : "");
@@ -1325,8 +1327,10 @@
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
-      // Raw readings of the previous source or vehicle are not shown under the new one.
-      $("#raw-readings-grid").innerHTML = `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
+      // Raw readings of the previous source or vehicle are not shown under the new one. A latched bus
+      // stays explained until polling is started again.
+      $("#raw-readings-grid").innerHTML = state.liveLatchHtml
+        || `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
@@ -1428,6 +1432,13 @@
     return `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;
   }
 
+  // A latched bus stops polling and keeps its explanation in the raw readings panel.
+  function showLiveLatch(data) {
+    stopLivePolling();
+    state.liveLatchHtml = liveErrorHtml(data);
+    $("#raw-readings-grid").innerHTML = state.liveLatchHtml;
+  }
+
   async function pollLiveOnce(expectedGen) {
     const myGen = expectedGen ?? (state.pollingGen || 0);
     if (!state.pollingActive || myGen !== state.pollingGen) return;
@@ -1468,8 +1479,7 @@
       if (respCtx === "unknown" && dispatchCtx !== `${state.liveCtxInstance}:${state.liveCtxGen}`) {
         if (data.bus_latched_unresolved) {
           // The latch is bus-wide: say why polling stopped, without showing any readings.
-          stopLivePolling();
-          $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
+          showLiveLatch(data);
         }
         return;
       }
@@ -1490,8 +1500,8 @@
         updateInstrument("inst-boost", null, -0.8, 2.2, 2);
         updateInstrument("inst-volt", null, 10.0, 15.5, 2);
         updateInstrument("inst-temp", null, 40, 140, 0);
-        $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
-        if (data.bus_latched_unresolved) stopLivePolling();
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        else $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
         return;
       }
       state.pollingYielded = false;
@@ -1625,6 +1635,7 @@
   function startLivePolling() {
     stopDemoMode();
     stopLivePolling();
+    state.liveLatchHtml = null;
     resetTelemetryBuffer("live");
     setMode("live");
     state.pollingGen = (state.pollingGen || 0) + 1;
@@ -2379,6 +2390,7 @@
     });
     initInstruments();
     renderPeaks();
+    if (state.pollingYielded && !$("#yield-banner").classList.contains("hidden")) showPollingPause(state.pauseReason);
     const sseEl = $("#sse-status");
     if (sseEl && sseEl.classList.contains("connected")) {
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
