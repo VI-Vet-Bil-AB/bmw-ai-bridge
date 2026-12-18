@@ -1255,7 +1255,7 @@ def create_ui_app(
         start_ctx_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else -1
 
         class _VehicleContextChanged(Exception):
-            """The vehicle context changed while this poll held the bus; no read was sent."""
+            """The context generation no longer matches; this channel's read was not sent."""
 
         def _vehicle_changed_payload() -> dict[str, Any]:
             msg_pl = "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono."

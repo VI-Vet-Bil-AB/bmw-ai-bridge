@@ -10237,6 +10237,30 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert arb.last_vehicle().get("target_ip") == "169.254.3.15"
     # The response is built after the poll released its lease: its shield does not report that lease.
     assert r_acq.json()["shield"]["live_polling_allowed"] is True, r_acq.json()["shield"]
+    # A real blocker that starts once the lease is released is still reported: the shield is read after
+    # the release, not reused from the poll's precheck. An offline AI tool is used so no live-bus cooldown
+    # outlasts this step.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    retarget_on_acquire["armed"] = True
+    ai_call: dict[str, str] = {}
+
+    @contextlib.contextmanager
+    def _acquire_retarget_then_ai(*a, **kw):
+        try:
+            with _acquire_after_retarget(*a, **kw) as lease:
+                yield lease
+        finally:
+            ai_call["id"] = eb.on_tool_start("ista_search_documents", {})
+
+    monkeypatch.setattr(arb, "acquire", _acquire_retarget_then_ai)
+    calls_before_ai = len(calls)
+    r_ai = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "acquire", real_acquire)
+    eb.on_tool_end(ai_call["id"], "ista_search_documents", {}, {"ok": True})
+    assert r_ai.status_code == 409 and r_ai.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_ai.text
+    assert calls[calls_before_ai:] == []
+    assert r_ai.json()["shield"]["shield_state"] == "AI_ACTIVE", r_ai.json()["shield"]
+    assert r_ai.json()["shield"]["live_polling_allowed"] is False
     # 3g. A context change between the request's context read and the first poll check (here while the
     # worker client is created) stops the poll before ENET discovery.
     arb.clear_vehicle_context()
