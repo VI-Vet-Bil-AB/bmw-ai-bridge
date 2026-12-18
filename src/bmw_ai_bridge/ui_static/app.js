@@ -328,7 +328,9 @@
     if (!af) return;
     const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
     if (behind) {
+      // Bounded: only the most recent suppressed results are kept (oldest dropped first).
       state.autoFollowSuppressed.add(afKey);
+      if (state.autoFollowSuppressed.size > 32) state.autoFollowSuppressed.delete(state.autoFollowSuppressed.values().next().value);
       return;
     }
     if (!$("#chk-autofollow").checked || afKey === state.lastAutoFollowKey || state.autoFollowSuppressed.has(afKey)) return;

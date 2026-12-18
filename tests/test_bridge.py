@@ -10840,8 +10840,14 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert '<span class="tag tag-warn mono" id="hero-dme-lock" data-i18n="dme_unknown">DME: status nieznany</span>' in index_html
     assert "dme_protected" not in app_js
     # Every language says "unknown" before a snapshot, so a language switch cannot claim protection.
-    for label in ('dme_unknown: "DME: status nieznany",', 'dme_unknown: "DME: status unknown",', 'dme_unknown: "DME: status okänd",'):
-        assert label in app_js
+    # Each locale's own block carries its own label (a swap between locales fails).
+    i18n_start = app_js.index("const UI_I18N = {")
+    blocks = {
+        lang: app_js[app_js.index(f"\n    {lang}: {{", i18n_start):].split("\n    },", 1)[0] for lang in ("pl", "en", "sv")
+    }
+    expected_dme = {"pl": "DME: status nieznany", "en": "DME: status unknown", "sv": "DME: status okänd"}
+    for lang, label in expected_dme.items():
+        assert f'dme_unknown: "{label}",' in blocks[lang], lang
     assert app_js.count("dme_unknown:") == 3
 
 def test_ui_live_context_tracker_behaviour() -> None:
@@ -10902,6 +10908,11 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         # behind B, then behind A, then a replay of the cached current A, then current B: nothing renders.
         "dispatchAutoFollow({ ts: 6, type: 'health_report' }, true); dispatchAutoFollow({ ts: 5, type: 'health_report' }, true);\n"
         "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # Auto-Follow resumes: a fresh current result renders once, and a suppressed replay cannot replace it.
+        "dispatchAutoFollow({ ts: 7, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # The suppressed set is bounded: the oldest entries are dropped first.
+        "for (let i = 100; i < 140; i++) dispatchAutoFollow({ ts: i, type: 'health_report' }, true);\n"
+        "r.push(state.autoFollowSuppressed.size, state.autoFollowSuppressed.has('139:health_report:'), state.autoFollowSuppressed.has('100:health_report:'));\n"
         # The context key changes with either part (generation or instance) and stays stable on a replay.
         "const keys = []; noteLiveContext('x', 1); keys.push(liveCtxKey()); noteLiveContext('x', 1); keys.push(liveCtxKey());\n"
         "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2); keys.push(liveCtxKey());\n"
@@ -10917,7 +10928,7 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", True, True, True, True, False, "same", "b", False]
+    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", "2,7", 32, True, False, True, True, True, True, False, "same", "b", False]
 
 
 def test_ui_live_wait_message_behaviour() -> None:
