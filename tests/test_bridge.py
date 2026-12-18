@@ -10430,6 +10430,27 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert not {"scalars", "readings"} & set(r11.json())
     # The hook did clear the context: the recorded target is gone, not just a newer generation.
     assert arb.status()["vehicle_context_generation"] > gen_before11 and arb.last_vehicle() == {}
+    # The mismatch's generation and shield come from one arbiter snapshot: the context moving on again
+    # while that shield is read does not leak into the generation the response names.
+    shield_gens: list[int] = []
+
+    def _shield_snapshot_then_clear(*a, **kw):
+        res = real_shield(*a, **kw)
+        if recorded.get("done"):
+            shield_gens.append(kw["arbiter_status"]["vehicle_context_generation"])
+            arb.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_flag)
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", _shield_snapshot_then_clear)
+    r11b = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", real_shield)
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    recorded.clear()
+    assert r11b.status_code == 409, r11b.text
+    assert len(shield_gens) >= 2  # the final check, then the mismatch payload's shield
+    assert r11b.json()["vehicle_context_generation"] == shield_gens[-1]
+    assert arb.status()["vehicle_context_generation"] > shield_gens[-1]
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
     assert st4["ui_instance"] == inst
@@ -10453,7 +10474,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     # The UNKNOWN channel is the last job sent: no later channel is read.
     sport_items = ui_mod.UI_GAUGE_PRESETS["cockpit_sport_gauges"]["items"]
     expected_jobs = [("ediabas_job", it["sgbd"], it["job"], it["args"]) for it in sport_items[:2]]
-    assert [it["label"] for it in sport_items[:2]] == ["rpm", "vehicle_speed"]
+    # Pinned independently of the preset: the fake answers RPM by its arguments, not by its module.
+    assert [(it["label"], it["sgbd"]) for it in sport_items[:2]] == [("rpm", "g_motor"), ("vehicle_speed", "g_dsc")]
 
     def _jobs(since: int) -> list[tuple[str, str, str, str]]:
         return [(c["cmd"], c["params"].get("sgbd"), c["params"].get("job"), c["params"].get("args")) for c in calls[since:]]
@@ -10752,7 +10774,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
     assert 'const rawGen = raw.arbiter?.vehicle_context_generation;' in snapshot
-    assert 'noteLiveContext(raw.ui_instance, rawGen)' in snapshot
+    assert 'noteLiveContext(raw.ui_instance, rawGen, confirmed)' in snapshot
     # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
     # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
     assert "if (!behind) state.latest = raw;" in snapshot
@@ -10898,26 +10920,59 @@ def test_ui_live_context_tracker_behaviour() -> None:
     app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
     note_fn = app_js[app_js.index("function noteLiveContext("):].split("\n  }\n", 1)[0] + "\n  }"
     behind_fn = app_js[app_js.index("function liveContextBehind("):].split("\n  }\n", 1)[0] + "\n  }"
+    confirm_fn = app_js[app_js.index("function requestInstanceConfirm("):].split("\n  }\n", 1)[0] + "\n  }"
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set() };\n" + note_fn + "\n" + behind_fn + "\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxConfirming: false };\n"
+        "let confirms = 0;\n function requestInstanceConfirm() { confirms++; }\n" + note_fn + "\n" + behind_fn + "\n"
         "const r = [];\n"
         "r.push(noteLiveContext('a', undefined));\n"  # unknown
         "r.push(noteLiveContext('a', 3));\n"  # first
         "r.push(noteLiveContext('a', 3));\n"  # same (replayed snapshot)
         "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
         "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
-        "r.push(state.liveCtxGen);\n"  # the older generation did not roll back
-        "r.push(noteLiveContext('b', 1));\n"  # new (restarted server counts from zero)
+        "r.push(state.liveCtxGen, confirms);\n"  # the older generation did not roll back; nothing to confirm
+        "r.push(noteLiveContext('b', 1));\n"  # stale: another instance is not adopted unconfirmed ...
+        "r.push(confirms, state.liveCtxInstance, state.liveCtxGen);\n"  # ... but /api/state is asked; still a at 4
+        "r.push(noteLiveContext('b', 1, true));\n"  # new: /api/state confirmed b (a restarted server counts from zero)
         "r.push(noteLiveContext('b', 1));\n"  # same
-        "r.push(noteLiveContext('a', 9));\n"  # stale: a retired instance, even with a higher counter
-        "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # still instance b at generation 1
-        "r.push(liveContextBehind('a', 9), liveContextBehind('b', 0), liveContextBehind('b', 1), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
+        "r.push(noteLiveContext('a', 9));\n"  # stale: the replaced instance, even with a higher counter
+        # A delayed first event from another instance c arrives after b was adopted: b stays current, its
+        # samples are still accepted, and the confirmation answer (from b, the running server) changes nothing.
+        "r.push(noteLiveContext('c', 0), noteLiveContext('b', 1), noteLiveContext('b', 1, true), state.liveCtxInstance);\n"
+        # An instance replaced by mistake is adopted again once /api/state names it: no lifetime lockout.
+        "r.push(noteLiveContext('a', 2, true), noteLiveContext('a', 2));\n"
+        "r.push(liveContextBehind('b', 9), liveContextBehind('a', 1), liveContextBehind('a', 2), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # unchanged by the check
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
+    assert json.loads(out.stdout) == [
+        "unknown", "first", "same", "new", "stale", 4, 0,
+        "stale", 1, "a", 4,
+        "new", "same", "stale",
+        "stale", "same", "same", "b",
+        "new", "same",
+        True, True, False, True, "a", 2,
+    ]
+    # requestInstanceConfirm: one request at a time; its answer is applied as a confirmed snapshot.
+    script2 = (
+        "const state = { liveCtxConfirming: false };\n"
+        "const sent = []; const applied = []; let resolve;\n"
+        "function fetchJson(url) { sent.push(url); return new Promise((res) => { resolve = res; }); }\n"
+        "function applyStateSnapshot(snap, confirmed) { applied.push([snap.ui_instance, confirmed]); }\n"
+        + confirm_fn + "\n"
+        "requestInstanceConfirm(); requestInstanceConfirm();\n"
+        "resolve({ ok: true, ui_instance: 'c' });\n"
+        "setTimeout(() => {\n"
+        "  const after = state.liveCtxConfirming;\n"
+        "  requestInstanceConfirm(); resolve({ ok: false });\n"
+        "  setTimeout(() => console.log(JSON.stringify([sent, applied, after, state.liveCtxConfirming])), 0);\n"
+        "}, 0);\n"
+    )
+    out2 = subprocess.run([node_bin, "-e", script2], capture_output=True, text=True, timeout=15)
+    assert out2.returncode == 0, out2.stderr
+    assert json.loads(out2.stdout) == [["/api/state", "/api/state"], [["c", True]], False, False]
 
 
 def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
@@ -10931,7 +10986,8 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxConfirming: false, lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
+        "function requestInstanceConfirm() {}\n"
         "const chk = { checked: true };\n const $ = () => chk;\n"
         "const rendered = [];\n function renderAutoFollow(af) { rendered.push(af.ts); }\n"
         + fn("noteLiveContext") + "\n" + fn("dispatchAutoFollow") + "\n" + fn("liveCtxKey") + "\n" + fn("bootstrapSuperseded") + "\n"
@@ -10956,9 +11012,9 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         "dispatchAutoFollow({ ts: 140, type: 'health_report' }, false); r.push(rendered.join());\n"
         # The context key changes with either part (generation or instance) and stays stable on a replay.
         "const keys = []; noteLiveContext('x', 1); keys.push(liveCtxKey()); noteLiveContext('x', 1); keys.push(liveCtxKey());\n"
-        "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2); keys.push(liveCtxKey());\n"
+        "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2, true); keys.push(liveCtxKey());\n"
         "r.push(keys[0] === keys[1], keys[1] !== keys[2], keys[2] !== keys[3]);\n"
-        "state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxRetired = new Set();\n"
+        "state.liveCtxGen = null; state.liveCtxInstance = '';\n"
         # Bootstrap: requested before any context; a live sample adopts instance b meanwhile.
         "let k = liveCtxKey(); noteLiveContext('b', 1);\n"
         "r.push(bootstrapSuperseded(k, { ui_instance: 'a' }), bootstrapSuperseded(k, { ui_instance: 'b' }));\n"

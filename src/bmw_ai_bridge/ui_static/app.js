@@ -150,7 +150,7 @@
     lastLiveVin: "",
     liveCtxGen: null,
     liveCtxInstance: "",
-    liveCtxRetired: new Set(),
+    liveCtxConfirming: false,
     lastLiveVinCtx: "",
     autoFollowGen: 0,
     esysFileGen: 0,
@@ -314,7 +314,7 @@
       reason_pl: waiting.pl,
       reason_i18n: waiting,
     };
-    // The snapshot may come from a retired server instance, so its safety settings (DME lock, voltage
+    // The snapshot may come from a replaced server instance, so its safety settings (DME lock, voltage
     // limits) are unknown too, never another server's.
     // ECU results from the old snapshot are not verified for the context shown: they show as unread.
     const ai = { ...(st.ai_state || {}), vin: "", last_health_snapshot: null, target_ecu: "" };
@@ -347,21 +347,21 @@
 
   // True when a /api/state response is superseded: while it was in flight a live sample moved the
   // context (ctxAtDispatch is liveCtxKey() from before the request) to an instance other than the
-  // response's own. Such a bootstrap snapshot must not switch back to, or retire, that instance.
+  // response's own. Such a bootstrap snapshot must not switch back from that instance.
   function bootstrapSuperseded(ctxAtDispatch, snap) {
     return liveCtxKey() !== ctxAtDispatch && snap?.ui_instance !== state.liveCtxInstance;
   }
 
-  function applyStateSnapshot(raw) {
+  function applyStateSnapshot(raw, confirmed = false) {
     if (!raw || !raw.ok) return;
     // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
     // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
-    // While the stream is down nothing is adopted, but a snapshot from a retired or other server instance,
+    // While the stream is down nothing is adopted, but a snapshot from another server instance,
     // or one behind the context already shown, is still treated as behind.
     const rawGen = raw.arbiter?.vehicle_context_generation;
     const ctxChange = state.sseLost
       ? (liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown")
-      : noteLiveContext(raw.ui_instance, rawGen);
+      : noteLiveContext(raw.ui_instance, rawGen, confirmed);
     const behind = ctxChange === "stale";
     if (!behind) state.latest = raw;
     const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;
@@ -1427,10 +1427,13 @@
 
   // Tracks the vehicle context that live telemetry belongs to: the UI server instance plus the
   // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
-  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance
-  // or any generation of a retired instance, "new" for a newer generation or another instance
-  // (adopted; the previous instance is retired), and "same" otherwise.
-  function noteLiveContext(instance, gen) {
+  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance,
+  // "new" for a newer generation or a confirmed switch of instance, and "same" otherwise.
+  // A random instance id says which server sent something, not which one is running now: an event or
+  // sample from another instance may be a late one from a server that has already been replaced. So it
+  // is treated as behind (unknown safety state, nothing cached) and only a fresh /api/state answer
+  // (confirmed) switches the cockpit to another instance.
+  function noteLiveContext(instance, gen, confirmed = false) {
     if (!Number.isInteger(gen)) return "unknown";
     const inst = typeof instance === "string" ? instance : "";
     if (state.liveCtxGen === null) {
@@ -1439,8 +1442,10 @@
       return "first";
     }
     if (inst !== state.liveCtxInstance) {
-      if (state.liveCtxRetired.has(inst)) return "stale";
-      state.liveCtxRetired.add(state.liveCtxInstance);
+      if (!confirmed) {
+        requestInstanceConfirm();
+        return "stale";
+      }
       state.liveCtxGen = gen;
       state.liveCtxInstance = inst;
       return "new";
@@ -1451,6 +1456,17 @@
       return "new";
     }
     return "same";
+  }
+
+  // Asks the running server which instance it is (one request at a time). Its answer is applied as a
+  // confirmed snapshot; while the stream is down nothing is adopted and the next event asks again.
+  function requestInstanceConfirm() {
+    if (state.liveCtxConfirming) return;
+    state.liveCtxConfirming = true;
+    fetchJson("/api/state").then((snap) => {
+      state.liveCtxConfirming = false;
+      if (snap && snap.ok && typeof snap.ui_instance === "string") applyStateSnapshot(snap, true);
+    });
   }
 
   // Read-only check used while the SSE stream is down: is this context behind the one already shown?
@@ -1506,8 +1522,8 @@
       // A sample read under an older vehicle context than the one already shown is discarded. A newer
       // context (another vehicle or target, this poll's own discovery or a restarted server) clears the
       // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
-      // A response from another server instance may only switch instances if no switch happened while it
-      // was in flight; otherwise it is a late answer from a server that is no longer the current one.
+      // A response from another server instance is never adopted here: noteLiveContext drops it and asks
+      // /api/state which instance is running. One that arrives after such a switch is dropped as well.
       if (typeof data.ui_instance === "string" && data.ui_instance !== state.liveCtxInstance
           && dispatchInstance !== state.liveCtxInstance) return;
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
@@ -2506,7 +2522,7 @@
     // Load presets asynchronously without blocking initial /api/state or SSE connection (#343)
     loadTelemetryPresets().catch(() => {});
     // A live sample that arrives first may already have adopted a server instance (for example one that
-    // restarted meanwhile). The delayed bootstrap snapshot then does not switch back to, or retire, it:
+    // restarted meanwhile). The delayed bootstrap snapshot then does not switch back from it:
     // the stream brings the current snapshot.
     const ctxAtDispatch = liveCtxKey();
     const initial = await fetchJson("/api/state");
