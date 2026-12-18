@@ -1423,6 +1423,21 @@ def create_ui_app(
                     with _ui_enet_cache_lock:
                         _ui_enet_cache["ts"] = 0.0
                 elif ok_channels > 0:
+                    # The vehicle context may have changed while this poll was reading (an aborted fetch
+                    # does not stop the read here). Readings from the previous vehicle are not recorded.
+                    cur_vin = str((eff_arbiter.last_vehicle() or {}).get("vin") or "").strip().upper()
+                    if cur_vin and cur_vin != eff_vin_hint:
+                        return 409, {
+                            "ok": False,
+                            "error_code": "ERR_VEHICLE_MISMATCH",
+                            "error": "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono.",
+                            "error_i18n": {
+                                "pl": "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono.",
+                                "en": "The vehicle changed during the reading. The result was discarded.",
+                                "sv": "Bilen byttes under avläsningen. Resultatet kastades.",
+                            },
+                            "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                        }
                     try:
                         rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
                         ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None

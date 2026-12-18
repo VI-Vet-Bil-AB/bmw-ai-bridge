@@ -10050,6 +10050,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
                     "ok": True,
                     "vehicles": [{"ip": "169.254.3.10", "vin": "WBXHT3C30G5E48324", "protocol": "HSFZ"}],
                 }
+            if self.mode == "swap_mid_read":
+                # Another vehicle is selected while this poll is still reading.
+                self.mode = "ok"
+                arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.3.13")
             if self.mode == "ro_clean_break":
                 return {
                     "ok": False,
@@ -10133,6 +10137,17 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r_new.json()["enet_ip"] == "169.254.3.11"
     new_jobs = [c for c in calls[calls_before_new:] if c["cmd"] != "enet_discover"]
     assert new_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in new_jobs)
+
+    # 3d. A poll that is still reading when the vehicle context changes does not record its stale result.
+    holder[0].mode = "swap_mid_read"
+    r_stale = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_stale.status_code == 409 and r_stale.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_stale.text
+    ei_stale = r_stale.json()["error_i18n"]
+    assert all(isinstance(ei_stale[k], str) and ei_stale[k].strip() for k in ("pl", "en", "sv"))
+    v_now = arb.last_vehicle()
+    assert v_now.get("vin") == "WBA00000000000001" and v_now.get("target_ip") == "169.254.3.13"
+    assert v_now.get("rpm") is None and v_now.get("vehicle_speed_kmh") is None
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
     holder[0].mode = "ro_clean_break"
