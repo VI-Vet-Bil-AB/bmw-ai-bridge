@@ -151,6 +151,9 @@
     liveCtxGen: null,
     liveCtxInstance: "",
     liveCtxConfirming: false,
+    liveCtxPending: false,
+    sseSeq: 0,
+    lastSse: null,
     lastLiveVinCtx: "",
     autoFollowGen: 0,
     esysFileGen: 0,
@@ -352,17 +355,24 @@
     return liveCtxKey() !== ctxAtDispatch && snap?.ui_instance !== state.liveCtxInstance;
   }
 
+  // The vehicle context change a state snapshot represents (see noteLiveContext). While the stream is down
+  // only a confirmed /api/state answer is adopted; others are checked read-only.
+  function classifySnapshot(raw, confirmed) {
+    const rawGen = raw.arbiter?.vehicle_context_generation;
+    if (!state.sseLost || confirmed) return noteLiveContext(raw.ui_instance, rawGen, confirmed);
+    if (state.liveCtxPending) return "pending";
+    return liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown";
+  }
+
   function applyStateSnapshot(raw, confirmed = false) {
     if (!raw || !raw.ok) return;
     // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
     // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
     // While the stream is down nothing is adopted, but a snapshot from another server instance,
     // or one behind the context already shown, is still treated as behind.
-    const rawGen = raw.arbiter?.vehicle_context_generation;
-    const ctxChange = state.sseLost
-      ? (liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown")
-      : noteLiveContext(raw.ui_instance, rawGen, confirmed);
-    const behind = ctxChange === "stale";
+    const ctxChange = classifySnapshot(raw, confirmed);
+    // "pending": the running server instance is being confirmed; everything is shown as unknown.
+    const behind = ctxChange === "stale" || ctxChange === "pending";
     if (!behind) state.latest = raw;
     const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;
 
@@ -487,7 +497,8 @@
     renderStream(st.recent_events || []);
 
     // Auto-Follow Inspector
-    dispatchAutoFollow(ai.last_auto_follow, behind);
+    // While the instance is unconfirmed a result is neither shown nor suppressed: the confirmed snapshot decides.
+    if (ctxChange !== "pending") dispatchAutoFollow(ai.last_auto_follow, behind);
 
     // Piggyback readings into instruments when idle (also clear stale readings when absent, #56)
     if (!state.demoTimer && !state.pollingActive) {
@@ -1428,24 +1439,29 @@
   // Tracks the vehicle context that live telemetry belongs to: the UI server instance plus the
   // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
   // a generation, "first" for the first one seen, "stale" for an older generation of the same instance,
-  // "new" for a newer generation or a confirmed switch of instance, and "same" otherwise.
+  // "new" for a newer generation or a confirmed switch of instance, "same" otherwise, and "pending"
+  // while the running instance is unconfirmed.
   // A random instance id says which server sent something, not which one is running now: an event or
-  // sample from another instance may be a late one from a server that has already been replaced. So it
-  // is treated as behind (unknown safety state, nothing cached) and only a fresh /api/state answer
-  // (confirmed) switches the cockpit to another instance.
+  // sample from another instance may be a late one from a server that has already been replaced. It
+  // marks the instance as unconfirmed: until a fresh /api/state answer (confirmed) says which server runs,
+  // every snapshot, sample and cached redraw is shown as unknown and nothing is cached.
   function noteLiveContext(instance, gen, confirmed = false) {
-    if (!Number.isInteger(gen)) return "unknown";
+    if (!Number.isInteger(gen)) return state.liveCtxPending && !confirmed ? "pending" : "unknown";
     const inst = typeof instance === "string" ? instance : "";
     if (state.liveCtxGen === null) {
       state.liveCtxGen = gen;
       state.liveCtxInstance = inst;
       return "first";
     }
+    if (confirmed) {
+      state.liveCtxPending = false;
+    } else if (inst !== state.liveCtxInstance) {
+      state.liveCtxPending = true;
+      requestInstanceConfirm();
+      return "pending";
+    }
+    if (state.liveCtxPending) return "pending";
     if (inst !== state.liveCtxInstance) {
-      if (!confirmed) {
-        requestInstanceConfirm();
-        return "stale";
-      }
       state.liveCtxGen = gen;
       state.liveCtxInstance = inst;
       return "new";
@@ -1458,14 +1474,37 @@
     return "same";
   }
 
-  // Asks the running server which instance it is (one request at a time). Its answer is applied as a
-  // confirmed snapshot; while the stream is down nothing is adopted and the next event asks again.
+  // Live gauges show "–" while the running server instance is unconfirmed (a latch message stays).
+  function maskLiveGauges() {
+    updateInstrument("inst-rpm", null, 0, 7500, 0);
+    updateInstrument("inst-speed", null, 0, 280, 0);
+    updateInstrument("inst-boost", null, -0.8, 2.2, 2);
+    updateInstrument("inst-volt", null, 10.0, 15.5, 2);
+    updateInstrument("inst-temp", null, 40, 140, 0);
+    if (!state.liveLatch && state.pollingActive) $("#raw-readings-grid").innerHTML = liveWaitHtml();
+  }
+
+  // Asks the running server which instance it is: one request at a time, bounded by a timeout and retried
+  // while the instance is still unconfirmed. The stream is ordered, so a state event from the answering
+  // server that arrived while the request was in flight is never older than what that server streamed
+  // before: it is applied instead of the answer's body, which could otherwise undo a newer latch.
   function requestInstanceConfirm() {
     if (state.liveCtxConfirming) return;
     state.liveCtxConfirming = true;
-    fetchJson("/api/state").then((snap) => {
+    maskLiveGauges();
+    const seqAtDispatch = state.sseSeq;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 5000);
+    fetchJson("/api/state", { signal: ac.signal }).then((snap) => {
+      clearTimeout(timer);
       state.liveCtxConfirming = false;
-      if (snap && snap.ok && typeof snap.ui_instance === "string") applyStateSnapshot(snap, true);
+      if (!snap || !snap.ok || typeof snap.ui_instance !== "string") {
+        if (state.liveCtxPending) setTimeout(requestInstanceConfirm, 2000);
+        return;
+      }
+      const last = state.lastSse;
+      const fresher = last && last.seq > seqAtDispatch && last.snap?.ui_instance === snap.ui_instance;
+      applyStateSnapshot(fresher ? last.snap : snap, true);
     });
   }
 
@@ -1528,6 +1567,11 @@
           && dispatchInstance !== state.liveCtxInstance) return;
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
       if (respCtx === "stale") return;
+      // While the running instance is being confirmed no sample is shown; a latched bus still stops polling.
+      if (respCtx === "pending") {
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        return;
+      }
       // A response without a context (a yield or an error) that arrives after the context changed
       // belongs to the previous context: it may not pause or clear the new one. A latched bus still stops.
       if (respCtx === "unknown" && dispatchCtx !== `${state.liveCtxInstance}:${state.liveCtxGen}`) {
@@ -2006,6 +2050,8 @@
       try {
         const parsed = JSON.parse(ev.data);
         state.sseLost = false;
+        state.sseSeq += 1;
+        state.lastSse = { seq: state.sseSeq, snap: parsed };
         el.classList.add("connected");
         el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
         applyStateSnapshot(parsed);

@@ -10438,6 +10438,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
         res = real_shield(*a, **kw)
         if recorded.get("done"):
             shield_gens.append(kw["arbiter_status"]["vehicle_context_generation"])
+            res = {**res, "test_input_generation": shield_gens[-1]}
             arb.clear_vehicle_context()
         return res
 
@@ -10450,6 +10451,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r11b.status_code == 409, r11b.text
     assert len(shield_gens) >= 2  # the final check, then the mismatch payload's shield
     assert r11b.json()["vehicle_context_generation"] == shield_gens[-1]
+    assert r11b.json()["shield"]["test_input_generation"] == shield_gens[-1]  # the same snapshot's shield
     assert arb.status()["vehicle_context_generation"] > shield_gens[-1]
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
@@ -10773,8 +10775,11 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
-    assert 'const rawGen = raw.arbiter?.vehicle_context_generation;' in snapshot
-    assert 'noteLiveContext(raw.ui_instance, rawGen, confirmed)' in snapshot
+    assert "const ctxChange = classifySnapshot(raw, confirmed);" in snapshot
+    assert 'const behind = ctxChange === "stale" || ctxChange === "pending";' in snapshot
+    # An unconfirmed instance neither shows nor suppresses an Auto-Follow result.
+    assert 'if (ctxChange !== "pending") dispatchAutoFollow(ai.last_auto_follow, behind);' in snapshot
+    assert "noteLiveContext(raw.ui_instance, rawGen, confirmed)" in js_function("classifySnapshot")
     # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
     # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
     assert "if (!behind) state.latest = raw;" in snapshot
@@ -10913,16 +10918,15 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert app_js.count("dme_unknown:") == 3
 
 def test_ui_live_context_tracker_behaviour() -> None:
-    """noteLiveContext in app.js, run in node: generations, replays, restarts and retired instances."""
+    """noteLiveContext in app.js, run in node: generations, replays, restarts and unconfirmed instances."""
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node is not installed: the live context tracker behaviour is not exercised")
     app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
     note_fn = app_js[app_js.index("function noteLiveContext("):].split("\n  }\n", 1)[0] + "\n  }"
     behind_fn = app_js[app_js.index("function liveContextBehind("):].split("\n  }\n", 1)[0] + "\n  }"
-    confirm_fn = app_js[app_js.index("function requestInstanceConfirm("):].split("\n  }\n", 1)[0] + "\n  }"
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxConfirming: false };\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxPending: false };\n"
         "let confirms = 0;\n function requestInstanceConfirm() { confirms++; }\n" + note_fn + "\n" + behind_fn + "\n"
         "const r = [];\n"
         "r.push(noteLiveContext('a', undefined));\n"  # unknown
@@ -10931,14 +10935,17 @@ def test_ui_live_context_tracker_behaviour() -> None:
         "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
         "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
         "r.push(state.liveCtxGen, confirms);\n"  # the older generation did not roll back; nothing to confirm
-        "r.push(noteLiveContext('b', 1));\n"  # stale: another instance is not adopted unconfirmed ...
+        "r.push(noteLiveContext('b', 1));\n"  # pending: another instance is not adopted unconfirmed ...
         "r.push(confirms, state.liveCtxInstance, state.liveCtxGen);\n"  # ... but /api/state is asked; still a at 4
+        # Until confirmed, even the cached snapshot of a (a redraw) and a's samples are unknown.
+        "r.push(noteLiveContext('a', 4), noteLiveContext('a', undefined));\n"
         "r.push(noteLiveContext('b', 1, true));\n"  # new: /api/state confirmed b (a restarted server counts from zero)
         "r.push(noteLiveContext('b', 1));\n"  # same
-        "r.push(noteLiveContext('a', 9));\n"  # stale: the replaced instance, even with a higher counter
-        # A delayed first event from another instance c arrives after b was adopted: b stays current, its
-        # samples are still accepted, and the confirmation answer (from b, the running server) changes nothing.
-        "r.push(noteLiveContext('c', 0), noteLiveContext('b', 1), noteLiveContext('b', 1, true), state.liveCtxInstance);\n"
+        "r.push(noteLiveContext('a', 9));\n"  # pending: the replaced instance, even with a higher counter
+        # The confirmation answer comes from b (the running server): b stays, and its samples are accepted again.
+        "r.push(noteLiveContext('b', 1, true), noteLiveContext('b', 1), state.liveCtxInstance);\n"
+        # A delayed first event from another instance c after b was adopted: b stays current once confirmed.
+        "r.push(noteLiveContext('c', 0), noteLiveContext('b', 1, true), noteLiveContext('b', 1), state.liveCtxInstance);\n"
         # An instance replaced by mistake is adopted again once /api/state names it: no lifetime lockout.
         "r.push(noteLiveContext('a', 2, true), noteLiveContext('a', 2));\n"
         "r.push(liveContextBehind('b', 9), liveContextBehind('a', 1), liveContextBehind('a', 2), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
@@ -10949,30 +10956,80 @@ def test_ui_live_context_tracker_behaviour() -> None:
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [
         "unknown", "first", "same", "new", "stale", 4, 0,
-        "stale", 1, "a", 4,
-        "new", "same", "stale",
-        "stale", "same", "same", "b",
+        "pending", 1, "a", 4,
+        "pending", "pending",
+        "new", "same", "pending",
+        "same", "same", "b",
+        "pending", "same", "same", "b",
         "new", "same",
         True, True, False, True, "a", 2,
     ]
-    # requestInstanceConfirm: one request at a time; its answer is applied as a confirmed snapshot.
-    script2 = (
-        "const state = { liveCtxConfirming: false };\n"
-        "const sent = []; const applied = []; let resolve;\n"
-        "function fetchJson(url) { sent.push(url); return new Promise((res) => { resolve = res; }); }\n"
-        "function applyStateSnapshot(snap, confirmed) { applied.push([snap.ui_instance, confirmed]); }\n"
-        + confirm_fn + "\n"
-        "requestInstanceConfirm(); requestInstanceConfirm();\n"
-        "resolve({ ok: true, ui_instance: 'c' });\n"
-        "setTimeout(() => {\n"
-        "  const after = state.liveCtxConfirming;\n"
-        "  requestInstanceConfirm(); resolve({ ok: false });\n"
-        "  setTimeout(() => console.log(JSON.stringify([sent, applied, after, state.liveCtxConfirming])), 0);\n"
-        "}, 0);\n"
+
+
+def test_ui_instance_confirmation_behaviour() -> None:
+    """classifySnapshot, noteLiveContext and requestInstanceConfirm in app.js, run in node with a deferred /api/state."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: server instance confirmation is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    lastSse: null,") + len("    lastSse: null,")]
+    script = (
+        "const state = {\n" + init + "\n sseLost: false };\n"
+        "const reqs = []; let masks = 0; const timers = [];\n"
+        "function fetchJson(url, opts) { return new Promise((res) => reqs.push({ url, opts, res })); }\n"
+        "function maskLiveGauges() { masks++; }\n"
+        "function setTimeout(f, ms) { timers.push(ms); return timers.length; }\n function clearTimeout() {}\n"
+        "const shown = [];\n"
+        # The production classification, with rendering reduced to what would be shown.
+        "function applyStateSnapshot(raw, confirmed = false) { const c = classifySnapshot(raw, confirmed); shown.push([raw.tag, c]); }\n"
+        "function sse(snap) { state.sseSeq += 1; state.lastSse = { seq: state.sseSeq, snap }; applyStateSnapshot(snap); }\n"
+        "const snap = (inst, gen, tag) => ({ ok: true, ui_instance: inst, arbiter: { vehicle_context_generation: gen }, tag });\n"
+        + fn("classifySnapshot") + "\n" + fn("noteLiveContext") + "\n" + fn("liveContextBehind") + "\n" + fn("requestInstanceConfirm") + "\n"
+        "const tick = () => new Promise((res) => process.nextTick(res));\n"
+        "(async () => {\n"
+        "  sse(snap('a', 1, 'a1'));\n"  # first
+        "  sse(snap('b', 0, 'b0'));\n"  # restarted server: pending, one request, gauges masked
+        "  sse(snap('b', 0, 'b0bis'));\n"  # still pending, no second request
+        "  applyStateSnapshot(snap('a', 1, 'replay'));\n"  # a redraw of the cached old snapshot stays unknown
+        "  const r1 = [reqs.length, masks, state.liveCtxInstance, reqs[0].opts.signal instanceof AbortSignal, timers[0]];\n"
+        "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"  # confirmed: b adopted
+        "  const r2 = [state.liveCtxInstance, state.liveCtxPending, state.liveCtxConfirming];\n"
+        "  sse(snap('b', 0, 'b0-after'));\n"  # the next event of b is current
+        # A late event from c triggers a confirmation; meanwhile b streams a latch. The answer (an older CLEAR
+        # body from b) is not shown: the newer event from b is applied as the confirmed snapshot.
+        "  sse(snap('c', 5, 'c5'));\n sse(snap('b', 0, 'b-latch'));\n"
+        "  reqs[1].res(snap('b', 0, 'get-b-clear'));\n await tick();\n"
+        # A failed or timed-out answer releases the request and schedules a retry while still unconfirmed.
+        "  sse(snap('d', 0, 'd0'));\n reqs[2].res({ ok: false });\n await tick();\n"
+        "  const r3 = [state.liveCtxConfirming, state.liveCtxPending, timers.slice(-1)[0]];\n"
+        # Nothing streamed while the next request was in flight: the answer's own body is confirmed.
+        "  sse(snap('e', 0, 'e0'));\n reqs[3].res(snap('e', 0, 'get-e'));\n await tick();\n"
+        # Stream down: a sample from a restarted server f asks /api/state, and that confirmed answer is
+        # adopted (live polling can continue) while a plain snapshot is only checked read-only.
+        "  state.sseLost = true;\n const fSample = noteLiveContext('f', 0);\n applyStateSnapshot(snap('f', 0, 'f-unconfirmed'));\n"
+        "  reqs[4].res(snap('f', 0, 'get-f'));\n await tick();\n shown.push([fSample, state.liveCtxInstance]);\n"
+        "  console.log(JSON.stringify([r1, r2, shown, r3]));\n"
+        "})();\n"
     )
-    out2 = subprocess.run([node_bin, "-e", script2], capture_output=True, text=True, timeout=15)
-    assert out2.returncode == 0, out2.stderr
-    assert json.loads(out2.stdout) == [["/api/state", "/api/state"], [["c", True]], False, False]
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    r1, r2, shown, r3 = json.loads(out.stdout)
+    assert r1 == [1, 1, "a", True, 5000]
+    assert r2 == ["b", False, False]
+    assert shown == [
+        ["a1", "first"], ["b0", "pending"], ["b0bis", "pending"], ["replay", "pending"],
+        # The event b0bis arrived while the request was in flight: it, not the answer's body, is confirmed.
+        ["b0bis", "new"], ["b0-after", "same"],
+        ["c5", "pending"], ["b-latch", "pending"], ["b-latch", "same"],
+        ["d0", "pending"],
+        ["e0", "pending"], ["get-e", "new"],
+        ["f-unconfirmed", "pending"], ["get-f", "new"], ["pending", "f"],
+    ]
+    assert r3 == [False, True, 2000]
 
 
 def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
