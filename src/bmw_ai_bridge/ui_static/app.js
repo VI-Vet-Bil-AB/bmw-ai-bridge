@@ -271,6 +271,8 @@
   // ------------------------------------------------------------------------
   function showPollingPause(shieldOrText) {
     state.pollingYielded = true;
+    // No fresh samples arrive while live reading is paused: the gauges show "–", not the last reading.
+    Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
     const sh = shieldOrText && typeof shieldOrText === "object" ? shieldOrText : null;
     const plText = sh ? sh.reason_pl : shieldOrText;
     const text = sh?.reason_i18n?.[state.lang] || (state.lang === "pl" ? plText : "");

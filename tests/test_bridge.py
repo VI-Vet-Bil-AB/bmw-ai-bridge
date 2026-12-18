@@ -10310,6 +10310,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     reset = js_function("resetTelemetryBuffer")
     assert reset.index(clear) < reset.index("if (force ||")
     assert clear in js_function("stopDemoMode")
+    assert clear in js_function("showPollingPause")  # paused live reading: no stale gauge values
     assert 'resetTelemetryBuffer("demo");' in js_function("toggleDemoMode")
     assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
     snapshot = js_function("applyStateSnapshot")
