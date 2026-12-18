@@ -146,7 +146,7 @@
     peaks: makeEmptyPeaks(),
     zero100StartTs: null,
     zero100Armed: false,
-    lastLiveVin: "",
+    liveCtxGen: null,
     autoFollowGen: 0,
     esysFileGen: 0,
     csSearchGen: 0,
@@ -307,12 +307,17 @@
     const na = "–"; // missing value: never 0 (project rule)
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
-    if (state.telemetryMode === "live" && state.lastLiveVin && vin && vin !== state.lastLiveVin) {
-      // A new poll generation drops any sample still in flight for the old vehicle.
-      if (state.pollingActive) restartLivePolling();
-      resetTelemetryBuffer("live", true);
+    // The vehicle context generation changes with the VIN, the target, the transport and on a clear
+    // (the AI-state VIN cannot mask a cleared context). A change during live polling starts a new poll
+    // generation, so a sample still in flight for the previous context is discarded instead of drawn.
+    const ctxGen = Number.isInteger(arb.vehicle_context_generation) ? arb.vehicle_context_generation : null;
+    if (ctxGen !== null && ctxGen !== state.liveCtxGen) {
+      if (state.telemetryMode === "live" && state.liveCtxGen !== null) {
+        if (state.pollingActive) restartLivePolling();
+        resetTelemetryBuffer("live", true);
+      }
+      state.liveCtxGen = ctxGen;
     }
-    if (vin) state.lastLiveVin = vin;
     const iface = vctx.interface || scfg.default_interface || "ENET";
     const ip = vctx.target_ip || scfg.default_enet_ip || "";
     $("#top-iface").textContent = ip ? `${iface} ${ip}` : iface;
@@ -1355,6 +1360,11 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
+      // A sample read under an older vehicle context than the one already shown is discarded; a newer
+      // generation (this poll's own discovery) becomes the current one.
+      const respGen = Number.isInteger(data.vehicle_context_generation) ? data.vehicle_context_generation : null;
+      if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;
+      if (respGen !== null) state.liveCtxGen = respGen;
       if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
         const blocked = data.shield && data.shield.live_polling_allowed === false;
         showPollingPause(blocked ? data.shield : data.error);

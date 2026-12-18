@@ -10114,6 +10114,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert lv.get("vehicle_speed_kmh") == 40.0
     assert lv.get("voltage_v") == 14.845
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 1
+    # The sample names the context generation it was recorded under.
+    assert d1["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
 
     # 3. Second poll reuses cached ENET IP (no redundant enet_discover broadcast)
     r2 = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
@@ -10473,15 +10475,19 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
     snapshot = js_function("applyStateSnapshot")
     assert 'resetTelemetryBuffer("live", true);' in snapshot
-    # A vehicle change during live polling starts a new poll generation, so a sample still in flight
-    # for the previous vehicle is discarded instead of drawn.
-    # The restart happens only in the vehicle-change branch, so a snapshot for the same vehicle or a
+    # A vehicle context change during live polling (VIN, target, transport or a clear, tracked by the
+    # arbiter's context generation, not by the AI-state VIN) starts a new poll generation, so a sample
+    # still in flight for the previous context is discarded instead of drawn.
+    # The restart happens only in the generation-change branch, so a snapshot for the same context or a
     # language switch never aborts a slow read.
-    vin_branch = snapshot[snapshot.index("vin !== state.lastLiveVin) {"):]
-    vin_branch = vin_branch[:vin_branch.index("\n    }\n")]
+    assert "lastLiveVin" not in app_js
+    gen_branch = snapshot[snapshot.index("if (ctxGen !== null && ctxGen !== state.liveCtxGen) {"):]
+    gen_branch = gen_branch[:gen_branch.index("\n    }\n")]
+    assert "arb.vehicle_context_generation" in snapshot
     assert snapshot.count("restartLivePolling()") == 1
     assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
-    assert vin_branch.index("if (state.pollingActive) restartLivePolling();") < vin_branch.index('resetTelemetryBuffer("live", true);')
+    assert gen_branch.index("if (state.pollingActive) restartLivePolling();") < gen_branch.index('resetTelemetryBuffer("live", true);')
+    assert "state.liveCtxGen = ctxGen;" in gen_branch
     # Stop and restart share one cancellation: timer, abort and generation bump.
     cancel = js_function("cancelLivePoll")
     assert "clearTimeout(state.pollingTimer);" in cancel
@@ -10496,6 +10502,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     poll = js_function("pollLiveOnce")
     guard = "if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;"
     assert poll.index('await fetchJson("/api/live/sample"') < poll.index(guard) < poll.index("pushTelemetryPoint(")
+    # A sample from an older vehicle context than the one shown is dropped before any branch draws it.
+    stale_ctx = "if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;"
+    assert poll.index(guard) < poll.index(stale_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
     # The guard also comes before the yield and error branches, so an old response cannot change the
     # banner or clear a newer reading.
     assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")

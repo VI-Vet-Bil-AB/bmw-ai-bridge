@@ -1464,8 +1464,12 @@ def create_ui_app(
                     )
                     if recorded_gen is None:
                         return 409, _vehicle_changed_payload()
+                    expect_gen = recorded_gen
                 return 200, {
                     "ok": not all_failed,
+                    # The context generation this sample belongs to; the cockpit drops a sample older than
+                    # the context it already shows.
+                    "vehicle_context_generation": expect_gen if expect_gen >= 0 else None,
                     **({"error_code": "ERR_ALL_CHANNELS_FAILED", "error": "All telemetry channel reads failed."} if all_failed else {}),
                     **({"partial": True} if partial_failed else {}),
                     **({"budget_exceeded": True, "skipped_channels": skipped_channels} if budget_exceeded else {}),
