@@ -10014,6 +10014,7 @@ def test_wave29_6_agent_adversarial_audit_regressions(cfg, tmp_path, monkeypatch
 
 def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tmp_path, monkeypatch):
     """Live road-test regressions: Sport Gauges speed+boost, ENET auto-discovery in UI, and non-latching clean RO apiBreak."""
+    import contextlib
     import copy
     from starlette.testclient import TestClient
     import bmw_ai_bridge.ui_server as ui_mod
@@ -10035,6 +10036,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
 
     arb = VehicleBusArbiter(mutex_name=cfg_u.safety.bus_mutex_name, state_file=Path(cfg_u.safety.bus_state_file))
     eb = McpUiEventBus(cfg_u.paths.audit_dir)
+    # No host process scan: a running BMW tool or a missing tasklist must not make the polls yield.
+    monkeypatch.setattr(VehicleBusArbiter, "external_bus_state", staticmethod(lambda *a, **k: {"state": "clear", "processes": [], "error": ""}))
 
     calls: list[dict] = []
 
@@ -10169,6 +10172,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     # The poll stops at the next channel: only the read that was already running reached the bus.
     assert [c["cmd"] for c in calls[calls_before_stale:]] == ["ediabas_job"]
     assert r_stale.status_code == 409 and r_stale.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_stale.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_stale.json())
     ei_stale = r_stale.json()["error_i18n"]
     assert all(isinstance(ei_stale[k], str) and ei_stale[k].strip() for k in ("pl", "en", "sv"))
     v_now = arb.last_vehicle()
@@ -10181,6 +10186,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r_cleared = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert [c["cmd"] for c in calls[calls_before_cleared:]] == ["ediabas_job"]
     assert r_cleared.status_code == 409 and r_cleared.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_cleared.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_cleared.json())
     assert arb.last_vehicle() == {}
     # A target-only change (same VIN) during the read also refuses the old sample.
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
@@ -10189,6 +10196,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r_retarget = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert [c["cmd"] for c in calls[calls_before_retarget:]] == ["ediabas_job"]
     assert r_retarget.status_code == 409 and r_retarget.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_retarget.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_retarget.json())
     v_rt = arb.last_vehicle()
     assert v_rt.get("vin") == "WBA00000000000000" and v_rt.get("target_ip") == "169.254.3.14"
     assert all(v_rt.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
@@ -10208,11 +10217,15 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     real_acquire = arb.acquire
     retarget_on_acquire = {"armed": True}
 
+    @contextlib.contextmanager
     def _acquire_after_retarget(*a, **kw):
-        if retarget_on_acquire["armed"]:
-            retarget_on_acquire["armed"] = False
-            arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.15")
-        return real_acquire(*a, **kw)
+        # The change lands while the lease is being entered, after the bus wait and before the lease is
+        # handed to the poll.
+        with real_acquire(*a, **kw) as lease:
+            if retarget_on_acquire["armed"]:
+                retarget_on_acquire["armed"] = False
+                arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.15")
+            yield lease
 
     monkeypatch.setattr(arb, "acquire", _acquire_after_retarget)
     calls_before_acq = len(calls)
@@ -10222,6 +10235,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r_acq.status_code == 409 and r_acq.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_acq.text
     assert calls[calls_before_acq:] == []
     assert arb.last_vehicle().get("target_ip") == "169.254.3.15"
+    # The response is built after the poll released its lease: its shield does not report that lease.
+    assert r_acq.json()["shield"]["live_polling_allowed"] is True, r_acq.json()["shield"]
     # 3g. A context change between the request's context read and the first poll check (here while the
     # worker client is created) stops the poll before ENET discovery.
     arb.clear_vehicle_context()

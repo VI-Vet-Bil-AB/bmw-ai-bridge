@@ -1254,6 +1254,9 @@ def create_ui_app(
         raw_gen = arb_pre.get("vehicle_context_generation")
         start_ctx_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else -1
 
+        class _VehicleContextChanged(Exception):
+            """The vehicle context changed while this poll held the bus; no read was sent."""
+
         def _vehicle_changed_payload() -> dict[str, Any]:
             msg_pl = "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono."
             return {
@@ -1386,9 +1389,11 @@ def create_ui_app(
                         ):
                             # Checked again with the bus held, right before every read, so a context
                             # change (also one made while waiting for the bus) stops the poll before it
-                            # reaches the vehicle; record_vehicle_context still guards the result.
+                            # reaches the vehicle; record_vehicle_context still guards the result. The
+                            # response is built after the lease is released, so its shield does not
+                            # report this poll's own lease as a bus conflict.
                             if eff_arbiter.vehicle_context_generation() != expect_gen:
-                                return 409, _vehicle_changed_payload()
+                                raise _VehicleContextChanged
                             rd = client.call(
                                 "ediabas_job",
                                 {
@@ -1439,6 +1444,8 @@ def create_ui_app(
                                 budget_exceeded = True
                                 skipped_channels = [str(x["label"]) for x in validated_items[idx_it + 1 :]]
                                 break
+                    except _VehicleContextChanged:
+                        return 409, _vehicle_changed_payload()
                     except BusConflictError:
                         raise
                     except Exception as ch_exc:
