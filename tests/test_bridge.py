@@ -11133,14 +11133,20 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  reqs[reqs.length - 1].res(snap('m', 1, 'get-m1'));\n await tick();\n"
         "  r.olderGen = [state.liveCtxPending, state.liveCtxGen];\n"
         # The retry may answer newer than an event seen during it: adopted without another retry.
-        "  fire(0);\n onSseState(snap('m', 2, 'm2-retry'));\n reqs[reqs.length - 1].res(snap('m', 3, 'get-m3'));\n await tick();\n"
-        "  const nAfterM = reqs.length; fire(5000);\n"
-        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, reqs.length - nAfterM];\n"
+        "  const nRetryM = reqs.length; fire(0);\n"
+        "  if (reqs.length !== nRetryM + 1) throw new Error('No retry after an older answer');\n"
+        "  const retryM = reqs[reqs.length - 1]; onSseState(snap('m', 2, 'm2-retry'));\n retryM.res(snap('m', 3, 'get-m3'));\n await tick();\n"
+        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, reqs.length - nRetryM, timers.size];\n"
         # A newer generation reported only by a poll also rejects an older answer.
         "  onSseState(snap('p', 0, 'p0'));\n const pp = pollLiveOnce(1); await tick();\n"
         "  samples[samples.length - 1]({ ok: true, ui_instance: 'p', vehicle_context_generation: 2, tag: 'p-gen2' });\n await pp;\n"
         "  const nP = reqs.length; reqs[reqs.length - 1].res(snap('p', 1, 'get-p1'));\n await tick();\n fire(0);\n"
         "  r.pollGen = [state.liveCtxPending, state.liveCtxGen, drawn.includes('p-gen2'), reqs.length - nP];\n"
+        # A poll that matches the retried answer lets the confirmation finish.
+        "  const retryP = reqs[reqs.length - 1]; const pp2 = pollLiveOnce(1); await tick();\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'p', vehicle_context_generation: 2, tag: 'p-gen2b' });\n await pp2;\n"
+        "  const nP2 = reqs.length; retryP.res(snap('p', 2, 'get-p2'));\n await tick();\n"
+        "  r.pollMatch = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, drawn.includes('p-gen2b'), reqs.length - nP2, timers.size];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11180,8 +11186,9 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["demoStopped"] == [0, "DEMO"]
     assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
     assert r["olderGen"] == [True, 0]  # m reported generation 2 during the request: generation 1 is not adopted
-    assert r["newerGen"] == [False, "m", 3, 0]  # an answer newer than the event is adopted at once
+    assert r["newerGen"] == [False, "m", 3, 1, 0]  # one retry; an answer newer than the event is adopted at once
     assert r["pollGen"] == [True, 3, False, 1]  # a poll at generation 2 rejects an answer at 1; asked again
+    assert r["pollMatch"] == [False, "p", 2, False, 0, 0]  # a matching poll lets the retry finish; its sample stays hidden
     assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
     assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
