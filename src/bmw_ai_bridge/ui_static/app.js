@@ -152,6 +152,7 @@
     liveCtxInstance: "",
     liveCtxConfirming: false,
     liveCtxPending: false,
+    liveCtxRetryTimer: null,
     sseSeq: 0,
     lastSse: null,
     lastLiveVinCtx: "",
@@ -343,6 +344,12 @@
     renderAutoFollow(af);
   }
 
+  // While the instance is unconfirmed a result is neither shown nor suppressed: the next confirmed
+  // snapshot decides.
+  function autoFollowFor(ctxChange, af) {
+    if (ctxChange !== "pending") dispatchAutoFollow(af, ctxChange === "stale");
+  }
+
   // The live context as one comparable key (server instance and generation).
   function liveCtxKey() {
     return `${state.liveCtxInstance}:${state.liveCtxGen}`;
@@ -356,21 +363,21 @@
   }
 
   // The vehicle context change a state snapshot represents (see noteLiveContext). While the stream is down
-  // only a confirmed /api/state answer is adopted; others are checked read-only.
-  function classifySnapshot(raw, confirmed) {
+  // snapshots are only checked read-only (an instance confirmation can still adopt a restarted server).
+  function classifySnapshot(raw) {
     const rawGen = raw.arbiter?.vehicle_context_generation;
-    if (!state.sseLost || confirmed) return noteLiveContext(raw.ui_instance, rawGen, confirmed);
+    if (!state.sseLost) return noteLiveContext(raw.ui_instance, rawGen);
     if (state.liveCtxPending) return "pending";
     return liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown";
   }
 
-  function applyStateSnapshot(raw, confirmed = false) {
+  function applyStateSnapshot(raw) {
     if (!raw || !raw.ok) return;
     // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
     // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
     // While the stream is down nothing is adopted, but a snapshot from another server instance,
     // or one behind the context already shown, is still treated as behind.
-    const ctxChange = classifySnapshot(raw, confirmed);
+    const ctxChange = classifySnapshot(raw);
     // "pending": the running server instance is being confirmed; everything is shown as unknown.
     const behind = ctxChange === "stale" || ctxChange === "pending";
     if (!behind) state.latest = raw;
@@ -497,8 +504,7 @@
     renderStream(st.recent_events || []);
 
     // Auto-Follow Inspector
-    // While the instance is unconfirmed a result is neither shown nor suppressed: the confirmed snapshot decides.
-    if (ctxChange !== "pending") dispatchAutoFollow(ai.last_auto_follow, behind);
+    autoFollowFor(ctxChange, ai.last_auto_follow);
 
     // Piggyback readings into instruments when idle (also clear stale readings when absent, #56)
     if (!state.demoTimer && !state.pollingActive) {
@@ -1474,37 +1480,62 @@
     return "same";
   }
 
-  // Live gauges show "–" while the running server instance is unconfirmed (a latch message stays).
+  // Live gauges and the raw readings show "–" while the running server instance is unconfirmed (a latch
+  // message stays; the desk simulation does not use server readings).
   function maskLiveGauges() {
+    if (state.demoTimer) return;
     updateInstrument("inst-rpm", null, 0, 7500, 0);
     updateInstrument("inst-speed", null, 0, 280, 0);
     updateInstrument("inst-boost", null, -0.8, 2.2, 2);
     updateInstrument("inst-volt", null, 10.0, 15.5, 2);
     updateInstrument("inst-temp", null, 40, 140, 0);
-    if (!state.liveLatch && state.pollingActive) $("#raw-readings-grid").innerHTML = liveWaitHtml();
+    if (!state.liveLatch) $("#raw-readings-grid").innerHTML = state.pollingActive ? liveWaitHtml() : emptyTelemetryHtml();
   }
 
-  // Asks the running server which instance it is: one request at a time, bounded by a timeout and retried
-  // while the instance is still unconfirmed. The stream is ordered, so a state event from the answering
-  // server that arrived while the request was in flight is never older than what that server streamed
-  // before: it is applied instead of the answer's body, which could otherwise undo a newer latch.
+  function scheduleConfirmRetry(ms) {
+    clearTimeout(state.liveCtxRetryTimer);
+    state.liveCtxRetryTimer = setTimeout(() => {
+      state.liveCtxRetryTimer = null;
+      if (state.liveCtxPending) requestInstanceConfirm();
+    }, ms);
+  }
+
+  // Asks the running server which instance it is (one request at a time, 5 s timeout, one retry timer).
+  // The answer only confirms identity and generation; its body is never shown, because /api/state and
+  // the stream are built independently and either may be older. The view stays unknown until the next
+  // state event (at least every 1.5 s) from the confirmed instance. An answer that is incomplete, or
+  // contradicted by a state event from another instance while it was in flight, is asked again.
   function requestInstanceConfirm() {
     if (state.liveCtxConfirming) return;
     state.liveCtxConfirming = true;
+    clearTimeout(state.liveCtxRetryTimer);
+    state.liveCtxRetryTimer = null;
     maskLiveGauges();
+    // Header, safety view and DME settings of the cached snapshot are shown as unknown too.
+    if (state.latest) applyStateSnapshot(state.latest);
     const seqAtDispatch = state.sseSeq;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 5000);
     fetchJson("/api/state", { signal: ac.signal }).then((snap) => {
       clearTimeout(timer);
       state.liveCtxConfirming = false;
-      if (!snap || !snap.ok || typeof snap.ui_instance !== "string") {
-        if (state.liveCtxPending) setTimeout(requestInstanceConfirm, 2000);
+      const inst = snap?.ui_instance;
+      const gen = snap?.arbiter?.vehicle_context_generation;
+      const valid = Boolean(snap && snap.ok && typeof inst === "string" && inst && Number.isInteger(gen));
+      const last = state.lastSse;
+      const contradicted = valid && last && last.seq > seqAtDispatch && last.snap?.ui_instance !== inst;
+      if (!valid || contradicted) {
+        if (state.liveCtxPending) scheduleConfirmRetry(valid ? 0 : 2000);
         return;
       }
-      const last = state.lastSse;
-      const fresher = last && last.seq > seqAtDispatch && last.snap?.ui_instance === snap.ui_instance;
-      applyStateSnapshot(fresher ? last.snap : snap, true);
+      const prevInstance = state.liveCtxInstance;
+      const change = noteLiveContext(inst, gen, true);
+      if (change === "new") {
+        // The cached snapshot belongs to the previous server: it is dropped, so it can neither be redrawn
+        // nor hold live polling with its shield.
+        if (inst !== prevInstance) state.latest = null;
+        if (state.telemetryMode === "live") resetTelemetryBuffer("live", true);
+      }
     });
   }
 
@@ -2043,18 +2074,23 @@
   // ------------------------------------------------------------------------
   // SSE Stream & Boot
   // ------------------------------------------------------------------------
+  // A state event: numbered in arrival order, so an instance confirmation in flight can see what arrived.
+  function onSseState(parsed) {
+    state.sseLost = false;
+    state.sseSeq += 1;
+    state.lastSse = { seq: state.sseSeq, snap: parsed };
+    applyStateSnapshot(parsed);
+  }
+
   function connectSse() {
     const el = $("#sse-status");
     const es = new EventSource("/api/events/stream");
     es.addEventListener("state", (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
-        state.sseLost = false;
-        state.sseSeq += 1;
-        state.lastSse = { seq: state.sseSeq, snap: parsed };
         el.classList.add("connected");
         el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
-        applyStateSnapshot(parsed);
+        onSseState(parsed);
       } catch (_) {}
     });
     es.onerror = () => {

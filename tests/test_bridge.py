@@ -10775,11 +10775,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
-    assert "const ctxChange = classifySnapshot(raw, confirmed);" in snapshot
+    assert "const ctxChange = classifySnapshot(raw);" in snapshot
     assert 'const behind = ctxChange === "stale" || ctxChange === "pending";' in snapshot
-    # An unconfirmed instance neither shows nor suppresses an Auto-Follow result.
-    assert 'if (ctxChange !== "pending") dispatchAutoFollow(ai.last_auto_follow, behind);' in snapshot
-    assert "noteLiveContext(raw.ui_instance, rawGen, confirmed)" in js_function("classifySnapshot")
+    assert "noteLiveContext(raw.ui_instance, rawGen)" in js_function("classifySnapshot")
     # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
     # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
     assert "if (!behind) state.latest = raw;" in snapshot
@@ -10891,9 +10889,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
-    # Auto-Follow goes through dispatchAutoFollow with the snapshot's behind flag (behaviour tested in
-    # test_ui_auto_follow_and_bootstrap_behaviour).
-    assert "dispatchAutoFollow(ai.last_auto_follow, behind);" in snapshot
+    # Auto-Follow goes through autoFollowFor/dispatchAutoFollow with the snapshot's context change
+    # (behaviour tested in test_ui_auto_follow_and_bootstrap_behaviour and test_ui_instance_confirmation_behaviour).
+    assert "autoFollowFor(ctxChange, ai.last_auto_follow);" in snapshot
     # The node harness supplies its own state: the production initializer must start the watermark at -Infinity.
     assert "    autoFollowSuppressedTs: -Infinity," in app_js
     assert "renderAutoFollow(" not in snapshot
@@ -10967,7 +10965,8 @@ def test_ui_live_context_tracker_behaviour() -> None:
 
 
 def test_ui_instance_confirmation_behaviour() -> None:
-    """classifySnapshot, noteLiveContext and requestInstanceConfirm in app.js, run in node with a deferred /api/state."""
+    """Server instance confirmation in app.js, run in node with the production SSE handler, a deferred
+    /api/state, fake timers and instrument spies."""
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node is not installed: server instance confirmation is not exercised")
@@ -10977,59 +10976,93 @@ def test_ui_instance_confirmation_behaviour() -> None:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
     init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    lastSse: null,") + len("    lastSse: null,")]
+    prod = ["classifySnapshot", "noteLiveContext", "liveContextBehind", "maskLiveGauges", "scheduleConfirmRetry",
+            "requestInstanceConfirm", "onSseState", "autoFollowFor", "dispatchAutoFollow"]
     script = (
-        "const state = {\n" + init + "\n sseLost: false };\n"
-        "const reqs = []; let masks = 0; const timers = [];\n"
-        "function fetchJson(url, opts) { return new Promise((res) => reqs.push({ url, opts, res })); }\n"
-        "function maskLiveGauges() { masks++; }\n"
-        "function setTimeout(f, ms) { timers.push(ms); return timers.length; }\n function clearTimeout() {}\n"
+        "const state = {\n" + init + "\n sseLost: false, latest: null, demoTimer: null, liveLatch: null, pollingActive: true,"
+        " telemetryMode: 'live', lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
+        "const reqs = [];\n"
+        "function fetchJson(url, opts) { if (url !== '/api/state') throw new Error(url); return new Promise((res) => reqs.push({ opts, res })); }\n"
+        "let tid = 0; const timers = new Map();\n"
+        "function setTimeout(f, ms) { tid += 1; timers.set(tid, { f, ms }); return tid; }\n"
+        "function clearTimeout(id) { timers.delete(id); }\n"
+        "function fire(ms) { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.f(); } }\n"
+        "const grid = { innerHTML: 'sample' }; const $ = () => grid;\n"
+        "const volt = []; function updateInstrument(id, v) { if (id === 'inst-volt') volt.push(v); }\n"
+        "function liveWaitHtml() { return 'wait'; }\n function emptyTelemetryHtml() { return 'empty'; }\n"
+        "let resets = 0; function resetTelemetryBuffer() { resets++; }\n"
+        "const rendered = []; const chk = { checked: true }; function renderAutoFollow(af) { rendered.push(af.ts); }\n"
         "const shown = [];\n"
-        # The production classification, with rendering reduced to what would be shown.
-        "function applyStateSnapshot(raw, confirmed = false) { const c = classifySnapshot(raw, confirmed); shown.push([raw.tag, c]); }\n"
-        "function sse(snap) { state.sseSeq += 1; state.lastSse = { seq: state.sseSeq, snap }; applyStateSnapshot(snap); }\n"
-        "const snap = (inst, gen, tag) => ({ ok: true, ui_instance: inst, arbiter: { vehicle_context_generation: gen }, tag });\n"
-        + fn("classifySnapshot") + "\n" + fn("noteLiveContext") + "\n" + fn("liveContextBehind") + "\n" + fn("requestInstanceConfirm") + "\n"
+        # Rendering reduced to what is shown: the classification, Auto-Follow and the cache rule.
+        "function applyStateSnapshot(raw) { const c = classifySnapshot(raw); shown.push([raw.tag, c]);"
+        " autoFollowFor(c, raw.af); if (c !== 'stale' && c !== 'pending') state.latest = raw; }\n"
+        "const snap = (inst, gen, tag, af) => ({ ok: true, ui_instance: inst, arbiter: { vehicle_context_generation: gen }, tag, af });\n"
+        + "\n".join(fn(n).replace("$(\"#chk-autofollow\")", "chk") for n in prod) + "\n"
         "const tick = () => new Promise((res) => process.nextTick(res));\n"
         "(async () => {\n"
-        "  sse(snap('a', 1, 'a1'));\n"  # first
-        "  sse(snap('b', 0, 'b0'));\n"  # restarted server: pending, one request, gauges masked
-        "  sse(snap('b', 0, 'b0bis'));\n"  # still pending, no second request
-        "  applyStateSnapshot(snap('a', 1, 'replay'));\n"  # a redraw of the cached old snapshot stays unknown
-        "  const r1 = [reqs.length, masks, state.liveCtxInstance, reqs[0].opts.signal instanceof AbortSignal, timers[0]];\n"
-        "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"  # confirmed: b adopted
-        "  const r2 = [state.liveCtxInstance, state.liveCtxPending, state.liveCtxConfirming];\n"
-        "  sse(snap('b', 0, 'b0-after'));\n"  # the next event of b is current
-        # A late event from c triggers a confirmation; meanwhile b streams a latch. The answer (an older CLEAR
-        # body from b) is not shown: the newer event from b is applied as the confirmed snapshot.
-        "  sse(snap('c', 5, 'c5'));\n sse(snap('b', 0, 'b-latch'));\n"
-        "  reqs[1].res(snap('b', 0, 'get-b-clear'));\n await tick();\n"
-        # A failed or timed-out answer releases the request and schedules a retry while still unconfirmed.
-        "  sse(snap('d', 0, 'd0'));\n reqs[2].res({ ok: false });\n await tick();\n"
-        "  const r3 = [state.liveCtxConfirming, state.liveCtxPending, timers.slice(-1)[0]];\n"
-        # Nothing streamed while the next request was in flight: the answer's own body is confirmed.
-        "  sse(snap('e', 0, 'e0'));\n reqs[3].res(snap('e', 0, 'get-e'));\n await tick();\n"
-        # Stream down: a sample from a restarted server f asks /api/state, and that confirmed answer is
-        # adopted (live polling can continue) while a plain snapshot is only checked read-only.
-        "  state.sseLost = true;\n const fSample = noteLiveContext('f', 0);\n applyStateSnapshot(snap('f', 0, 'f-unconfirmed'));\n"
-        "  reqs[4].res(snap('f', 0, 'get-f'));\n await tick();\n shown.push([fSample, state.liveCtxInstance]);\n"
-        "  console.log(JSON.stringify([r1, r2, shown, r3]));\n"
+        "  const r = {};\n"
+        "  onSseState(snap('a', 1, 'a1'));\n"
+        # A sample from restarted server b arrives first: gauges and the cached safety view become unknown.
+        "  r.sample = noteLiveContext('b', 0);\n"
+        "  r.mask = [volt.slice(-1)[0], grid.innerHTML, reqs.length];\n"
+        "  onSseState(snap('b', 0, 'b0', { ts: 50, type: 'health_report' }));\n"  # pending: no second request
+        "  r.pendingAf = [rendered.length, state.autoFollowSuppressedTs, reqs.length];\n"
+        # The answer confirms b; its body is never shown; the old cache is dropped.
+        "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"
+        "  r.adopt = [state.liveCtxInstance, state.liveCtxPending, state.latest, resets];\n"
+        "  onSseState(snap('b', 0, 'b0-next', { ts: 50, type: 'health_report' }));\n"  # current: shown once
+        "  onSseState(snap('b', 0, 'b0-again', { ts: 50, type: 'health_report' }));\n"
+        "  r.af = rendered.slice();\n"
+        # Timeout aborts; a failure schedules one retry, cancelled by an earlier successful attempt.
+        "  onSseState(snap('c', 0, 'c0'));\n fire(5000);\n r.aborted = reqs[1].opts.signal.aborted;\n"
+        "  reqs[1].res({ ok: false });\n await tick();\n"
+        "  noteLiveContext('c', 0);\n"  # a sample starts the next attempt before the retry fires
+        "  r.retryQueued = [...timers.values()].filter((t) => t.ms === 2000).length;\n"  # the queued retry was cancelled
+        "  reqs[2].res(snap('b', 0, 'get-b2'));\n await tick();\n"
+        "  fire(2000);\n r.retry = [reqs.length, state.liveCtxPending, state.liveCtxInstance];\n"
+        # A latch message stays while masking. An answer contradicted by another instance's event is asked again.
+        "  state.liveLatch = { error: 'x' }; grid.innerHTML = 'LATCH';\n"
+        "  onSseState(snap('e', 0, 'e0'));\n onSseState(snap('f', 0, 'f0'));\n"
+        "  reqs[3].res(snap('e', 0, 'get-e'));\n await tick();\n"
+        "  r.contradicted = [state.liveCtxInstance, state.liveCtxPending, grid.innerHTML];\n"
+        "  fire(0);\n reqs[4].res(snap('f', 3, 'get-f'));\n await tick();\n"
+        "  r.f = [state.liveCtxInstance, state.liveCtxGen];\n"
+        "  onSseState(snap('f', 2, 'f2-old'));\n"  # streamed before the answer's generation: behind
+        # An incomplete answer is retried; with the stream down a confirmed restart is still adopted.
+        "  onSseState(snap('g', 0, 'g0'));\n reqs[5].res({ ok: true, ui_instance: 'g' });\n await tick();\n"
+        "  r.incomplete = [state.liveCtxInstance, state.liveCtxPending];\n"
+        "  state.sseLost = true;\n fire(2000);\n reqs[6].res(snap('g', 0, 'get-g'));\n await tick();\n"
+        "  r.sseLost = [state.liveCtxInstance, state.liveCtxPending, reqs.length];\n"
+        # The desk simulation keeps its instruments.
+        "  const n = volt.length; state.demoTimer = 1; maskLiveGauges(); r.demo = volt.length - n;\n"
+        "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    r1, r2, shown, r3 = json.loads(out.stdout)
-    assert r1 == [1, 1, "a", True, 5000]
-    assert r2 == ["b", False, False]
-    assert shown == [
-        ["a1", "first"], ["b0", "pending"], ["b0bis", "pending"], ["replay", "pending"],
-        # The event b0bis arrived while the request was in flight: it, not the answer's body, is confirmed.
-        ["b0bis", "new"], ["b0-after", "same"],
-        ["c5", "pending"], ["b-latch", "pending"], ["b-latch", "same"],
-        ["d0", "pending"],
-        ["e0", "pending"], ["get-e", "new"],
-        ["f-unconfirmed", "pending"], ["get-f", "new"], ["pending", "f"],
+    r = json.loads(out.stdout)
+    assert r["sample"] == "pending"
+    assert r["mask"] == [None, "wait", 1]
+    assert r["pendingAf"] == [0, None, 1]  # -Infinity serialises as null: the cutoff did not move
+    assert r["adopt"] == ["b", False, None, 1]
+    assert r["af"] == [50]
+    assert r["aborted"] is True
+    assert r["retryQueued"] == 0
+    assert r["retry"] == [3, False, "b"]
+    assert r["demo"] == 0
+    assert r["contradicted"] == ["b", True, "LATCH"]
+    assert r["f"] == ["f", 3]
+    assert r["incomplete"] == ["f", True]
+    assert r["sseLost"] == ["g", False, 7]
+    # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear.
+    assert r["shown"] == [
+        ["a1", "first"], ["a1", "pending"], ["b0", "pending"],
+        ["b0-next", "same"], ["b0-again", "same"],
+        ["b0-again", "pending"], ["c0", "pending"], ["b0-again", "pending"],
+        ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
+        ["f2-old", "stale"],
+        ["g0", "pending"],
     ]
-    assert r3 == [False, True, 2000]
 
 
 def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
