@@ -320,10 +320,15 @@
     if (!raw || !raw.ok) return;
     // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
     // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
-    const ctxChange = state.sseLost ? "unknown" : noteLiveContext(raw.ui_instance, raw.arbiter?.vehicle_context_generation);
+    // While the stream is down nothing is adopted, but a snapshot from a retired or other server instance,
+    // or one behind the context already shown, is still treated as behind.
+    const rawGen = raw.arbiter?.vehicle_context_generation;
+    const ctxChange = state.sseLost
+      ? (liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown")
+      : noteLiveContext(raw.ui_instance, rawGen);
     const behind = ctxChange === "stale";
     if (!behind) state.latest = raw;
-    const st = state.sseLost ? staleView(raw) : behind ? behindView(raw) : raw;
+    const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;
 
     const ai = st.ai_state || {};
     const shield = st.shield || {};
@@ -1396,6 +1401,14 @@
       return "new";
     }
     return "same";
+  }
+
+  // Read-only check used while the SSE stream is down: is this context behind the one already shown?
+  function liveContextBehind(instance, gen) {
+    if (state.liveCtxGen === null) return false;
+    const inst = typeof instance === "string" ? instance : "";
+    if (inst !== state.liveCtxInstance) return true;
+    return Number.isInteger(gen) && gen < state.liveCtxGen;
   }
 
   async function pollLiveOnce(expectedGen) {

@@ -10472,7 +10472,9 @@ def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
     onerror = onerror[: onerror.index("};")]
     assert "state.sseLost = true" in onerror
     assert "applyStateSnapshot(state.latest)" in onerror
-    assert "const st = state.sseLost ? staleView(raw) : behind ? behindView(raw) : raw;" in app_js
+    assert "const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;" in app_js
+    # While SSE is down a snapshot from another or retired instance, or an older generation, is still behind.
+    assert "liveContextBehind(raw.ui_instance, rawGen)" in app_js
     stale = app_js[app_js.index("function staleView"):app_js.index("function applyStateSnapshot")]
     assert "voltage_v: null, rpm: null, vehicle_speed_kmh: null" in stale
     assert 'shield_state: "UNKNOWN"' in stale and "arbiter: {}" in stale
@@ -10545,7 +10547,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
-    assert 'noteLiveContext(raw.ui_instance, raw.arbiter?.vehicle_context_generation)' in snapshot
+    assert 'const rawGen = raw.arbiter?.vehicle_context_generation;' in snapshot
+    assert 'noteLiveContext(raw.ui_instance, rawGen)' in snapshot
     # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
     # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
     assert "if (!behind) state.latest = raw;" in snapshot
@@ -10617,8 +10620,9 @@ def test_ui_live_context_tracker_behaviour() -> None:
         pytest.skip("node is not installed: the live context tracker behaviour is not exercised")
     app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
     note_fn = app_js[app_js.index("function noteLiveContext("):].split("\n  }\n", 1)[0] + "\n  }"
+    behind_fn = app_js[app_js.index("function liveContextBehind("):].split("\n  }\n", 1)[0] + "\n  }"
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set() };\n" + note_fn + "\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set() };\n" + note_fn + "\n" + behind_fn + "\n"
         "const r = [];\n"
         "r.push(noteLiveContext('a', undefined));\n"  # unknown
         "r.push(noteLiveContext('a', 3));\n"  # first
@@ -10630,8 +10634,10 @@ def test_ui_live_context_tracker_behaviour() -> None:
         "r.push(noteLiveContext('b', 1));\n"  # same
         "r.push(noteLiveContext('a', 9));\n"  # stale: a retired instance, even with a higher counter
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # still instance b at generation 1
+        "r.push(liveContextBehind('a', 9), liveContextBehind('b', 0), liveContextBehind('b', 1), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
+        "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # unchanged by the check
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1]
+    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
