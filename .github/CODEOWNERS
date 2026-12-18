@@ -1,12 +1,13 @@
-# Every change needs review from the repository owner (kristianlyckebris or the owner's review account vvb-1).
+# Every change needs review from the owner's review account vvb-1.
+# kristianlyckebris is not an owner here because automation acts with that login.
 # Keep this list in step with the "human approval" protection in .mergify.yml.
 # Safety-critical paths are listed explicitly so they stay owned if the default changes.
-*                                   @kristianlyckebris @vvb-1
-/src/bmw_ai_bridge/safety.py        @kristianlyckebris @vvb-1
-/src/bmw_ai_bridge/arbiter.py       @kristianlyckebris @vvb-1
-/src/bmw_ai_bridge/orchestrator.py  @kristianlyckebris @vvb-1
-/workers/                           @kristianlyckebris @vvb-1
-/.github/                           @kristianlyckebris @vvb-1
-/.mergify.yml                       @kristianlyckebris @vvb-1
-/.coderabbit.yaml                   @kristianlyckebris @vvb-1
-/setup.ps1                          @kristianlyckebris @vvb-1
+*                                   @vvb-1
+/src/bmw_ai_bridge/safety.py        @vvb-1
+/src/bmw_ai_bridge/arbiter.py       @vvb-1
+/src/bmw_ai_bridge/orchestrator.py  @vvb-1
+/workers/                           @vvb-1
+/.github/                           @vvb-1
+/.mergify.yml                       @vvb-1
+/.coderabbit.yaml                   @vvb-1
+/setup.ps1                          @vvb-1
