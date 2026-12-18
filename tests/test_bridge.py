@@ -10292,12 +10292,17 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert '"WYSOKIE"' not in update and '"UWAGA"' not in update and '"NISKIE"' not in update
     # A missing reading clears the stored zone, so a relabel cannot bring back "OK".
     missing = update[update.index("if (val == null"):]
-    assert missing.index('stEl.dataset.st = ""') < missing.index("return;")
+    missing = missing[:missing.index("return;")]
+    assert 'numEl.textContent = "–";' in missing
+    assert 'stEl.dataset.st = ""; stEl.textContent = "–";' in missing
+    # A valid reading stores its zone, which a language switch relabels.
+    assert "stEl.dataset.st = st; stEl.textContent = instStatusText(st);" in update
     # A language switch relabels the built gauges in place: no reading is stored or replayed.
     assert "instLast" not in app_js
     init = js_function("initInstruments")
     assert "stEl.textContent = instStatusText(stEl.dataset.st" in init
-    assert init.index("instStatusText(") < init.index("el.innerHTML")
+    relabel = init[init.index("if (labelEl && stEl)"):init.index("el.innerHTML")]
+    assert "instStatusText(stEl.dataset.st" in relabel and "return;" in relabel
     lang = js_function("applyUiLang")
     assert lang.index("state.lang = eff;") < lang.index("initInstruments();")
     # Starting a source (demo, live, another vehicle) and stopping the simulation clear the gauges.
@@ -10311,8 +10316,15 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert 'resetTelemetryBuffer("live", true);' in snapshot
     # A vehicle change during live polling starts a new poll generation, so a sample still in flight
     # for the previous vehicle is discarded instead of drawn.
-    assert snapshot.index("if (state.pollingActive) startLivePolling();") < snapshot.index('resetTelemetryBuffer("live", true);')
-    assert "state.pollingGen = (state.pollingGen || 0) + 1;" in js_function("stopLivePolling")
+    assert snapshot.index("if (state.pollingActive) restartLivePolling();") < snapshot.index('resetTelemetryBuffer("live", true);')
+    restart = js_function("restartLivePolling")
+    assert "state.pollingAbort.abort()" in restart
+    assert restart.index("state.pollingGen = (state.pollingGen || 0) + 1;") < restart.index("pollLiveOnce(state.pollingGen);")
+    assert "setMode(" not in restart and "switchTab(" not in restart  # the operator's view is kept
+    # A response that arrives for an older generation is discarded before it reaches the gauges.
+    poll = js_function("pollLiveOnce")
+    guard = "if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;"
+    assert poll.index('await fetchJson("/api/live/sample"') < poll.index(guard) < poll.index("pushTelemetryPoint(")
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init

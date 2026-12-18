@@ -308,8 +308,8 @@
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
     if (state.telemetryMode === "live" && state.lastLiveVin && vin && vin !== state.lastLiveVin) {
-      // Restart polling first: a new generation drops any sample still in flight for the old vehicle.
-      if (state.pollingActive) startLivePolling();
+      // A new poll generation drops any sample still in flight for the old vehicle.
+      if (state.pollingActive) restartLivePolling();
       resetTelemetryBuffer("live", true);
     }
     if (vin) state.lastLiveVin = vin;
@@ -1528,6 +1528,21 @@
     $("#btn-gauge-start").classList.remove("hidden");
     $("#btn-gauge-stop").classList.add("hidden");
     $("#yield-banner").classList.add("hidden");
+  }
+
+  // Start a new poll generation while polling stays on: the in-flight request is aborted and any
+  // late response fails the generation check. Unlike startLivePolling it does not change the view.
+  function restartLivePolling() {
+    if (state.pollingTimer) {
+      clearTimeout(state.pollingTimer);
+      state.pollingTimer = null;
+    }
+    if (state.pollingAbort) {
+      try { state.pollingAbort.abort(); } catch (_) {}
+      state.pollingAbort = null;
+    }
+    state.pollingGen = (state.pollingGen || 0) + 1;
+    pollLiveOnce(state.pollingGen);
   }
 
   $("#btn-gauge-start").addEventListener("click", startLivePolling);
