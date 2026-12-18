@@ -1,5 +1,7 @@
-# Fail-closed: no auto-merge, no queue, no automatic PR updates, no automatic
-# conflict resolution. Merging is always an explicit human action.
+# A pull request is queued automatically once every merge protection passes.
+# "human approval" makes that require an approving review from a named person:
+# bot approvals (for example Copilot's reviewer) never count. No automatic PR
+# updates and no automatic conflict resolution.
 merge_protections_settings:
   reporting_method: check-runs
   auto_merge_conditions: true
@@ -12,6 +14,17 @@ merge_protections:
     success_conditions:
       - -label = do-not-merge
       - "#review-threads-unresolved = 0"
+  - name: human approval
+    # GitHub's own review rule passed on #28 with only a bot approval
+    # (copilot-pull-request-reviewer), so it is not enough on its own.
+    # Add a login here before that person's approval can merge anything.
+    description: Fails until a named human reviewer has approved the current head.
+    if:
+      - base = main
+    success_conditions:
+      - or:
+          - approved-reviews-by = vvb-1
+          - approved-reviews-by = kristianlyckebris
   - name: Enforce conventional commit
     description: Make sure that we follow https://www.conventionalcommits.org/en/v1.0.0/
     if:
