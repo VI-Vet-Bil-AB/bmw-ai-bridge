@@ -10511,6 +10511,14 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
 
     arb = VehicleBusArbiter(mutex_name=f"Local\\TestCtxGen_{tmp_path.name}", state_file=tmp_path / "bus_state.json")
 
+    # A VIN acquired by an empty context (no target or interface) is an identity change: a reader holding
+    # the empty context's generation cannot record under the new VIN.
+    arb.clear_vehicle_context()
+    gen_empty = arb.vehicle_context_generation()
+    gen_vin = arb.record_vehicle_context(vin="WBA00000000000000")
+    assert isinstance(gen_vin, int) and gen_vin > gen_empty
+    assert arb.record_vehicle_context(vin="WBA00000000000000", rpm=0.0, expect_generation=gen_empty) is None
+
     # Same VIN, no target on either side: only the transport family changes (ENET -> D-CAN).
     gen_enet = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
     assert isinstance(gen_enet, int)
