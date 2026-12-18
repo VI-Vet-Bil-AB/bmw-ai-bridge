@@ -147,6 +147,7 @@
     zero100StartTs: null,
     zero100Armed: false,
     liveCtxGen: null,
+    liveCtxResync: false,
     autoFollowGen: 0,
     esysFileGen: 0,
     csSearchGen: 0,
@@ -308,15 +309,22 @@
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
     // The vehicle context generation changes with the VIN, the target, the transport and on a clear
-    // (the AI-state VIN cannot mask a cleared context). A change during live polling starts a new poll
-    // generation, so a sample still in flight for the previous context is discarded instead of drawn.
+    // (the AI-state VIN cannot mask a cleared context). A newer generation during live polling starts a
+    // new poll generation, so a sample still in flight for the previous context is discarded instead of
+    // drawn. An older generation (a replayed or delayed snapshot) is ignored, so it cannot erase readings
+    // already accepted for the newer context. The first snapshot after the stream was lost is taken as
+    // is, because a restarted server counts from zero again.
     const ctxGen = Number.isInteger(arb.vehicle_context_generation) ? arb.vehicle_context_generation : null;
-    if (ctxGen !== null && ctxGen !== state.liveCtxGen) {
-      if (state.telemetryMode === "live" && state.liveCtxGen !== null) {
-        if (state.pollingActive) restartLivePolling();
-        resetTelemetryBuffer("live", true);
+    if (ctxGen !== null) {
+      const resync = state.liveCtxResync && ctxGen !== state.liveCtxGen;
+      if (state.liveCtxGen === null || ctxGen > state.liveCtxGen || resync) {
+        if (state.telemetryMode === "live" && state.liveCtxGen !== null) {
+          if (state.pollingActive) restartLivePolling();
+          resetTelemetryBuffer("live", true);
+        }
+        state.liveCtxGen = ctxGen;
       }
-      state.liveCtxGen = ctxGen;
+      state.liveCtxResync = false;
     }
     const iface = vctx.interface || scfg.default_interface || "ENET";
     const ip = vctx.target_ip || scfg.default_enet_ip || "";
@@ -1833,6 +1841,7 @@
     });
     es.onerror = () => {
       state.sseLost = true;
+      state.liveCtxResync = true; // the server may restart and count generations from zero again
       el.classList.remove("connected");
       el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream", "Återansluter dataström"))}</span>`;
       if (state.latest) {

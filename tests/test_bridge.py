@@ -10483,8 +10483,12 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # The restart happens only in the generation-change branch, so a snapshot for the same context or a
     # language switch never aborts a slow read.
     assert "lastLiveVin" not in app_js
-    gen_branch = snapshot[snapshot.index("if (ctxGen !== null && ctxGen !== state.liveCtxGen) {"):]
+    gen_branch = snapshot[snapshot.index("if (ctxGen !== null) {"):]
     gen_branch = gen_branch[:gen_branch.index("\n    }\n")]
+    # Only a newer generation, or the first one after a lost stream, resets: a replayed or delayed
+    # snapshot with an older generation never erases readings of the newer context.
+    assert "state.liveCtxGen === null || ctxGen > state.liveCtxGen || resync" in gen_branch
+    assert "state.liveCtxResync = true;" in js_function("connectSse")
     assert "arb.vehicle_context_generation" in snapshot
     assert snapshot.count("restartLivePolling()") == 1
     assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
