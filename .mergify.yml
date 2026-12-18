@@ -17,6 +17,8 @@ merge_protections:
   - name: human approval
     # GitHub's own review rule passed on #28 with only a bot approval
     # (copilot-pull-request-reviewer), so it is not enough on its own.
+    # kristianlyckebris is deliberately not listed: automation runs GitHub
+    # with that login, so only the review account vvb-1 counts as a human.
     # To let a new reviewer merge, add the login here AND on every line of
     # .github/CODEOWNERS; the ruleset's code-owner rule needs both, and GitHub
     # only recognizes code owners with write access to the repository.
@@ -28,9 +30,7 @@ merge_protections:
     if:
       - base = main
     success_conditions:
-      - or:
-          - approved-reviews-by = vvb-1
-          - approved-reviews-by = kristianlyckebris
+      - approved-reviews-by = vvb-1
   - name: Enforce conventional commit
     description: Make sure that we follow https://www.conventionalcommits.org/en/v1.0.0/
     if:
