@@ -10507,6 +10507,11 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A sample from an older vehicle context than the one shown is dropped before any branch draws it.
     stale_ctx = "if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;"
     assert poll.index(guard) < poll.index(stale_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
+    # A newer generation from a response clears the previous context's telemetry before it is drawn.
+    newer = poll[poll.index("if (respGen !== null && respGen !== state.liveCtxGen) {"):]
+    newer = newer[:newer.index("\n      }\n")]
+    assert newer.index('resetTelemetryBuffer("live", true);') < newer.index("state.liveCtxGen = respGen;")
+    assert poll.index("state.liveCtxGen = respGen;") < poll.index("pushTelemetryPoint(")
     # The guard also comes before the yield and error branches, so an old response cannot change the
     # banner or clear a newer reading.
     assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")

@@ -1360,11 +1360,15 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
-      // A sample read under an older vehicle context than the one already shown is discarded; a newer
-      // generation (this poll's own discovery) becomes the current one.
+      // A sample read under an older vehicle context than the one already shown is discarded. A newer
+      // generation (another vehicle or target, or this poll's own discovery) clears the previous
+      // context's samples, peaks and timing first, so charts and CSV never mix vehicles.
       const respGen = Number.isInteger(data.vehicle_context_generation) ? data.vehicle_context_generation : null;
       if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;
-      if (respGen !== null) state.liveCtxGen = respGen;
+      if (respGen !== null && respGen !== state.liveCtxGen) {
+        if (state.liveCtxGen !== null) resetTelemetryBuffer("live", true);
+        state.liveCtxGen = respGen;
+      }
       if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
         const blocked = data.shield && data.shield.live_polling_allowed === false;
         showPollingPause(blocked ? data.shield : data.error);
