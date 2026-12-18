@@ -10353,6 +10353,14 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
         # Body of a top-level function inside the app.js IIFE (ends at the first two-space-indented "}").
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0]
 
+    # A language switch relabels every preset option in place, so the selected key is kept.
+    lang = js_function("applyUiLang")
+    assert '$$("#gauge-preset option[data-group]").forEach((opt) => {' in lang
+    assert "opt.textContent = presetOptionLabel(opt.value, v);" in lang
+    assert "gauge-preset" not in lang.replace('$$("#gauge-preset optgroup[data-group]")', "").replace('$$("#gauge-preset option[data-group]")', "")
+    label = js_function("presetOptionLabel")
+    assert "v.name_i18n?.[state.lang] || v.name" in label
+
     # Each zone has its own translated label; the upper and lower warnings both map to "warn".
     status = js_function("instStatusText")
     assert 'if (st === "high") return L("WYSOKIE", "HIGH", "HÖG");' in status
