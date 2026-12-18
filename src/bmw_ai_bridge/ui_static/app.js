@@ -1640,12 +1640,14 @@
     stopDemoMode();
     stopLivePolling();
     // A previous latch notice is replaced on restart; same-vehicle history stays.
-    if (state.liveLatch) {
-      state.liveLatch = null;
+    const hadLatch = Boolean(state.liveLatch);
+    state.liveLatch = null;
+    resetTelemetryBuffer("live");
+    if (hadLatch) {
       // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
+      // Written after the mode reset, so a reset from another mode cannot replace it.
       $("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
     }
-    resetTelemetryBuffer("live");
     setMode("live");
     state.pollingGen = (state.pollingGen || 0) + 1;
     state.pollingActive = true;

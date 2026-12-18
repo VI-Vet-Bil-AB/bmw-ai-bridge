@@ -10604,8 +10604,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A latch notice survives a later forced reset until polling is started again.
     start_fn = js_function("startLivePolling")
     # Restarting replaces the latch notice on screen too, even when the mode stays "live".
-    restart_latch = start_fn[start_fn.index("if (state.liveLatch) {"):start_fn.index('resetTelemetryBuffer("live");')]
-    assert "state.liveLatch = null;" in restart_latch and "emptyTelemetryHtml" not in restart_latch
+    assert start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch) {")
+    restart_latch = start_fn[start_fn.index("if (hadLatch) {"):]
+    assert "emptyTelemetryHtml" not in restart_latch
     assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;' in restart_latch
     # Stop replaces only that wait message with the idle hint.
     assert 'if ($("#raw-readings-grid [data-live-wait]")) $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();' in js_function("stopLivePolling")
