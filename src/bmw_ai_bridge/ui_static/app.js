@@ -1617,12 +1617,13 @@
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
       noteSeenInstance(data.ui_instance);
       // A sample requested before the latest confirmation may predate a latch or a restart: it is not
-      // shown. A latched bus still stops polling, and a newer generation from the confirmed instance
-      // (this poll's own discovery) still retires the older context and its history.
+      // shown. A latched bus still stops polling. Its context still counts: another instance starts a
+      // new confirmation, and a newer generation from the confirmed instance (this poll's own
+      // discovery) retires the older context and its history.
       if (dispatchEpoch !== state.liveCtxEpoch) {
         if (data.bus_latched_unresolved) showLiveLatch(data);
         const g = data.vehicle_context_generation;
-        if (data.ui_instance === state.liveCtxInstance && Number.isInteger(g) && g > state.liveCtxGen
+        if (typeof data.ui_instance === "string" && data.ui_instance && Number.isInteger(g)
             && noteLiveContext(data.ui_instance, g) === "new") {
           resetTelemetryBuffer("live", true);
           if (state.latest) applyStateSnapshot(state.latest);
@@ -2114,7 +2115,7 @@
   // ------------------------------------------------------------------------
   // SSE Stream & Boot
   // ------------------------------------------------------------------------
-  // A state event: numbered in arrival order, so an instance confirmation in flight can see what arrived.
+  // A state event: its server instance is recorded for any confirmation in flight before it is applied.
   function onSseState(parsed) {
     state.sseLost = false;
     noteSeenInstance(parsed.ui_instance);

@@ -11082,9 +11082,10 @@ def test_ui_instance_confirmation_behaviour() -> None:
         # generation from i (its own discovery): no reading, but the older context is retired.
         "  fire(0);\n const pg = pollLiveOnce(1); await tick();\n"
         "  reqs[6].res(snap('i', 0, 'get-i'));\n await tick();\n"
+        "  onSseState(snap('i', 0, 'i0-cur'));\n"  # a fresh event at generation 0 arrives first: current
         "  const resetsBefore = resets.length;\n"
         "  samples[samples.length - 1]({ ok: true, ui_instance: 'i', vehicle_context_generation: 1, tag: 'i-gen1' });\n await pg;\n"
-        "  r.genAdvance = [state.liveCtxGen, resets.length - resetsBefore, drawn.includes('i-gen1')];\n"
+        "  r.genAdvance = [state.liveCtxGen, resets.slice(resetsBefore), drawn.includes('i-gen1')];\n"
         "  onSseState(snap('i', 0, 'i0-old'));\n"  # queued event of the retired generation: behind
         "  onSseState(snap('i', 1, 'i0'));\n"
         # An incomplete answer is retried; with the stream down a confirmed restart is still adopted.
@@ -11100,13 +11101,28 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  const n = volt.length; state.demoTimer = 1; maskLiveGauges(); r.demo = volt.length - n;\n"
         "  state.liveLatch = null; state.demoTimer = null; state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; maskLiveGauges();\n"
         "  r.demoStopped = [volt.length - n, grid.innerHTML];\n"
-        # A busy cached shield pauses polling, except while a confirmation waits for a fresh event.
+        # A poll that reaches another instance k after j's confirmation completed starts a new
+        # confirmation; a buffered event from j then stays unknown.
         "  state.sseLost = false; state.liveLatch = null; state.telemetryMode = 'live';\n"
-        "  state.liveCtxAwaitFresh = false; state.latest = { ok: true, shield: { live_polling_allowed: false } };\n"
-        "  const nS = samples.length; await pollLiveOnce(1);\n"
-        "  r.busy = [pauses.length, samples.length - nS];\n"
-        "  state.liveCtxAwaitFresh = true; pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('j', 0, 'j0'));\n const pj = pollLiveOnce(1); await tick();\n"
+        "  reqs[reqs.length - 1].res(snap('j', 0, 'get-j'));\n await tick();\n"
+        "  const nReq = reqs.length;\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'from-k' });\n await pj;\n"
+        "  onSseState(snap('j', 0, 'j0-buffered'));\n"
+        "  r.lateConflict = [state.liveCtxPending, reqs.length - nReq, shown[shown.length - 1], drawn.includes('from-k')];\n"
+        # After k is confirmed, polling ignores the cached shield until a fresh event; a fresh busy
+        # event from k then pauses polling again.
+        # The first answer from k is contradicted by the buffered j event and asked again.
+        "  reqs[reqs.length - 1].res(snap('k', 0, 'get-k'));\n await tick();\n"
+        "  r.kRetry = [state.liveCtxPending, state.liveCtxInstance];\n"
+        "  fire(0);\n reqs[reqs.length - 1].res(snap('k', 0, 'get-k2'));\n await tick();\n"
+        "  state.latest = { ok: true, tag: 'busy-cache', shield: { live_polling_allowed: false } };\n"
+        "  const nS = samples.length; const pk = pollLiveOnce(1); await tick();\n"
         "  r.busyAwait = [pauses.length, samples.length - nS];\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'k-sample' });\n await pk;\n"
+        "  onSseState({ ...snap('k', 0, 'k-busy'), shield: { live_polling_allowed: false } });\n"
+        "  await pollLiveOnce(1);\n"
+        "  r.busy = [pauses.length, samples.length - nS, state.liveCtxAwaitFresh];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11133,14 +11149,17 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["staleAfReplay"] == [50]
     # A sample from i during h's confirmation contradicts it even after a later event from h.
     assert r["sampleContradicted"] == ["f", True, False]
-    assert r["genAdvance"] == [1, 1, False]
+    # The fresh generation-0 view is retired at once (redrawn as stale) and the history is force-reset.
+    assert r["genAdvance"] == [1, [["live", True]], False]
+    assert r["lateConflict"] == [True, 1, ["j0-buffered", "pending"], False]
+    assert r["kRetry"] == [True, "j"]
     assert r["incomplete"] == ["i", True]
     assert r["sseLostPlain"] == ["i", 1, True]
     assert r["sseLost"] == ["g", False, 9]
     assert r["demo"] == 0
     assert r["demoStopped"] == [0, "DEMO"]
-    assert r["busy"] == [1, 0]  # a busy cached shield pauses polling ...
-    assert r["busyAwait"] == [1, 1]  # ... but not the cache of a confirmation still waiting for a fresh event
+    assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
+    assert r["busy"] == [1, 1, False]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
     # and after a confirmation only a fresh event from the confirmed instance is shown as current.
     assert r["shown"] == [
@@ -11150,9 +11169,12 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["b0-again", "pending"],  # redraw right after reconfirming b at the same generation
         ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
         ["f2-old", "stale"], ["f3", "same"],
-        ["f3", "pending"], ["h0", "pending"], ["h0-buffered", "pending"], ["f3", "pending"], ["f3", "pending"],
+        ["f3", "pending"], ["h0", "pending"], ["h0-buffered", "pending"], ["f3", "pending"],
+        ["i0-cur", "same"], ["i0-cur", "stale"],  # a current generation-0 view is retired by the late discovery
         ["i0-old", "stale"], ["i0", "same"],
         ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
+        ["i0", "pending"], ["j0", "pending"], ["i0", "pending"], ["j0-buffered", "pending"], ["i0", "pending"],
+        ["k-busy", "same"],
     ]
 
 
