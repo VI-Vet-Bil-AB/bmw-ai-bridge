@@ -1255,6 +1255,8 @@
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
+      // A new source (demo, live, another vehicle) never inherits the previous readings.
+      Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }

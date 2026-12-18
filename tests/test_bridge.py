@@ -10283,7 +10283,14 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert app_js.count('L("UWAGA", "WARNING", "VARNING")') == 2  # upper and lower warning branches
     # A language switch rebuilds the gauges and replays the last reading instead of blanking it.
     assert "instLast[id] = [val, min, max, decimals];" in app_js
-    assert "Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));" in app_js
+    init = app_js[app_js.index("function initInstruments()"):app_js.index("function updateInstrument(")]
+    replay = "Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));"
+    assert init.index("el.innerHTML") < init.index(replay)
+    lang = app_js[app_js.index("function applyUiLang("):]
+    assert lang.index("state.lang = eff;") < lang.index("initInstruments();")
+    # Changing source (demo, live, another vehicle) clears the cached readings instead of replaying them.
+    reset = app_js[app_js.index("function resetTelemetryBuffer("):app_js.index("function toggleDemoMode(")]
+    assert "Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));" in reset
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in app_js
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in app_js
