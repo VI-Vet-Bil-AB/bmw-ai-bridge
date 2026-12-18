@@ -133,7 +133,7 @@
     mode: "observer",
     latest: null,
     lastAutoFollowKey: "",
-    autoFollowSuppressed: new Set(), // results seen in a behind snapshot: never rendered
+    autoFollowSuppressedTs: -Infinity, // newest result seen in a behind snapshot: nothing at or below it renders
     esysLoaded: false,
     esysData: null,
 
@@ -326,14 +326,16 @@
   // snapshot that still carries it, or a replay of an older cached one, never renders it.
   function dispatchAutoFollow(af, behind) {
     if (!af) return;
-    const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
+    // Results are ordered by their server timestamp. A result seen in a behind snapshot raises the
+    // watermark, and no result at or below it is ever rendered (bounded storage, no replays).
+    const ts = Number(af.ts);
+    if (!Number.isFinite(ts)) return;
     if (behind) {
-      // Bounded: only the most recent suppressed results are kept (oldest dropped first).
-      state.autoFollowSuppressed.add(afKey);
-      if (state.autoFollowSuppressed.size > 32) state.autoFollowSuppressed.delete(state.autoFollowSuppressed.values().next().value);
+      if (ts > state.autoFollowSuppressedTs) state.autoFollowSuppressedTs = ts;
       return;
     }
-    if (!$("#chk-autofollow").checked || afKey === state.lastAutoFollowKey || state.autoFollowSuppressed.has(afKey)) return;
+    const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
+    if (!$("#chk-autofollow").checked || afKey === state.lastAutoFollowKey || ts <= state.autoFollowSuppressedTs) return;
     state.lastAutoFollowKey = afKey;
     renderAutoFollow(af);
   }

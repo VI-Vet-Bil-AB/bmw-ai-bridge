@@ -10079,11 +10079,13 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
                 # A new vehicle_connect clears the context while this poll is still reading.
                 self.mode = "ok"
                 arb.clear_vehicle_context()
-            if self.mode == "clear_then_unresolved":
-                # The context is cleared while this read is in flight, and the read ends UNKNOWN.
+            if self.mode in ("clear_then_unresolved", "unresolved") and p.get("sgbd") == "g_dsc":
+                # The second channel ends UNKNOWN (after a successful RPM read); in one mode the context
+                # is cleared while it is in flight.
+                if self.mode == "clear_then_unresolved":
+                    arb.clear_vehicle_context()
                 self.mode = "ok"
-                arb.clear_vehicle_context()
-                return {"ok": False, "process_left_running": True, "execution_state": "UNKNOWN", "pid": 4242}
+                return {"ok": False, "process_left_running": True, "execution_state": "UNKNOWN"}
             if self.mode == "ro_clean_break":
                 return {
                     "ok": False,
@@ -10431,17 +10433,31 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert st4["arbiter"]["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
     st2 = client2.get("/api/state").json()
     assert isinstance(st2["ui_instance"], str) and st2["ui_instance"] and st2["ui_instance"] != inst
-    # 9. A read that ends UNKNOWN always latches the bus. If the context moved on during that read,
-    # its partial readings belong to the old context and are not returned.
+    # 9. A read that ends UNKNOWN always latches the bus, with the poll's VIN hint. With an unchanged
+    # context the response keeps the channel diagnostics read so far.
     assert arb.get_unresolved_operation() is None
-    holder[-1].mode = "clear_then_unresolved"
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[-1].mode = "unresolved"
     r12 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert r12.status_code == 503, r12.text
     d12 = r12.json()
-    assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is True, d12
-    assert d12["readings"] == {} and d12["scalars"] == {}, d12
+    assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is False, d12
+    assert d12["scalars"]["rpm"]["value"] == 1515.0 and set(d12["readings"]) >= {"rpm", "vehicle_speed"}, d12
+    latch = arb.get_unresolved_operation()
+    assert latch and latch.get("active") is True and latch["vin"] == "WBA00000000000000", latch
+    assert arb.clear_unresolved_operation(operator_verified_ecu_state=True)["ok"] is True
+    # If the context moved on during that read, the readings so far (including the successful RPM read)
+    # belong to the old context and are not returned; the latch still names the poll's VIN hint.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[-1].mode = "clear_then_unresolved"
+    r13 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r13.status_code == 503, r13.text
+    d13 = r13.json()
+    assert d13["bus_latched_unresolved"] is True and d13["vehicle_context_changed"] is True, d13
+    assert d13["readings"] == {} and d13["scalars"] == {}, d13
     latch = arb.get_unresolved_operation()
     assert latch and latch.get("active") is True and latch["operation"].startswith("ui_live_"), latch
+    assert latch["vin"] == "WBA00000000000000" and arb.last_vehicle() == {}, latch
 
 
 def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(tmp_path):
@@ -10847,7 +10863,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     }
     expected_dme = {"pl": "DME: status nieznany", "en": "DME: status unknown", "sv": "DME: status okänd"}
     for lang, label in expected_dme.items():
-        assert f'dme_unknown: "{label}",' in blocks[lang], lang
+        # Anchored to a live property line, so a commented-out label does not count.
+        assert re.search(rf'^ {{6}}dme_unknown: "{re.escape(label)}",$', blocks[lang], re.MULTILINE), lang
     assert app_js.count("dme_unknown:") == 3
 
 def test_ui_live_context_tracker_behaviour() -> None:
@@ -10891,7 +10908,7 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '', autoFollowSuppressed: new Set() };\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
         "const chk = { checked: true };\n const $ = () => chk;\n"
         "const rendered = [];\n function renderAutoFollow(af) { rendered.push(af.ts); }\n"
         + fn("noteLiveContext") + "\n" + fn("dispatchAutoFollow") + "\n" + fn("liveCtxKey") + "\n" + fn("bootstrapSuperseded") + "\n"
@@ -10910,9 +10927,10 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
         # Auto-Follow resumes: a fresh current result renders once, and a suppressed replay cannot replace it.
         "dispatchAutoFollow({ ts: 7, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
-        # The suppressed set is bounded: the oldest entries are dropped first.
+        # Many suppressed results: none of them, not even the oldest, can render later; a fresh one still does.
         "for (let i = 100; i < 140; i++) dispatchAutoFollow({ ts: i, type: 'health_report' }, true);\n"
-        "r.push(state.autoFollowSuppressed.size, state.autoFollowSuppressed.has('139:health_report:'), state.autoFollowSuppressed.has('100:health_report:'));\n"
+        "dispatchAutoFollow({ ts: 100, type: 'health_report' }, false); dispatchAutoFollow({ ts: 139, type: 'health_report' }, false);\n"
+        "dispatchAutoFollow({ ts: 140, type: 'health_report' }, false); r.push(rendered.join());\n"
         # The context key changes with either part (generation or instance) and stays stable on a replay.
         "const keys = []; noteLiveContext('x', 1); keys.push(liveCtxKey()); noteLiveContext('x', 1); keys.push(liveCtxKey());\n"
         "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2); keys.push(liveCtxKey());\n"
@@ -10928,7 +10946,7 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", "2,7", 32, True, False, True, True, True, True, False, "same", "b", False]
+    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", "2,7", "2,7,140", True, True, True, True, False, "same", "b", False]
 
 
 def test_ui_live_wait_message_behaviour() -> None:

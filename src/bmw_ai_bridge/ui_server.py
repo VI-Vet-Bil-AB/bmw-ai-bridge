@@ -1427,8 +1427,9 @@ def create_ui_app(
                                     error_code=str(raw_unres_ec),
                                     reason=str(raw_unres_err),
                                 )
-                                # The latch above always stays. Its VIN is the vehicle the job was
-                                # sent to (checked just before client.call). If the vehicle context
+                                # The latch above always stays. Its VIN is the VIN hint captured for
+                                # this poll (not a confirmed identity of the responder); the context
+                                # generation was checked just before client.call. If the generation
                                 # changed meanwhile, the partial readings belong to the old context
                                 # and are not returned.
                                 ctx_changed = eff_arbiter.vehicle_context_generation() != expect_gen
