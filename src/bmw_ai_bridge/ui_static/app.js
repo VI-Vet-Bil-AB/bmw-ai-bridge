@@ -320,6 +320,29 @@
     return { ...st, ai_state: ai, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
   }
 
+  // Shows the latest AI result in the inspector once. A result first seen in a behind snapshot may
+  // belong to the previous vehicle: it is marked as seen and never rendered, also not when a later
+  // snapshot still carries it.
+  function dispatchAutoFollow(af, behind) {
+    if (!af || !$("#chk-autofollow").checked) return;
+    const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
+    if (afKey === state.lastAutoFollowKey) return;
+    state.lastAutoFollowKey = afKey;
+    if (!behind) renderAutoFollow(af);
+  }
+
+  // The live context as one comparable key (server instance and generation).
+  function liveCtxKey() {
+    return `${state.liveCtxInstance}:${state.liveCtxGen}`;
+  }
+
+  // True when a /api/state response is superseded: while it was in flight a live sample moved the
+  // context (ctxAtDispatch is liveCtxKey() from before the request) to an instance other than the
+  // response's own. Such a bootstrap snapshot must not switch back to, or retire, that instance.
+  function bootstrapSuperseded(ctxAtDispatch, snap) {
+    return liveCtxKey() !== ctxAtDispatch && snap?.ui_instance !== state.liveCtxInstance;
+  }
+
   function applyStateSnapshot(raw) {
     if (!raw || !raw.ok) return;
     // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
@@ -351,7 +374,7 @@
     // starts a new poll generation as well, so a sample in flight for the previous vehicle is discarded.
     // Only a change within the context the previous VIN was seen in counts: when the context advanced
     // in between (for example a sample for the new vehicle arrived first), the reset already happened.
-    const ctxKey = `${state.liveCtxInstance}:${state.liveCtxGen}`;
+    const ctxKey = liveCtxKey();
     const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);
     if (vin) {
       state.lastLiveVin = vin;
@@ -454,14 +477,8 @@
     // MCP Stream
     renderStream(st.recent_events || []);
 
-    // Auto-Follow Inspector (not from a behind snapshot: its result may belong to the previous vehicle)
-    if (!behind && $("#chk-autofollow").checked && ai.last_auto_follow) {
-      const afKey = `${ai.last_auto_follow.ts}:${ai.last_auto_follow.type}:${ai.last_auto_follow.doc_id || ai.last_auto_follow.stream_id || ai.last_auto_follow.query || ai.last_auto_follow.fault_hex || ""}`;
-      if (afKey !== state.lastAutoFollowKey) {
-        state.lastAutoFollowKey = afKey;
-        renderAutoFollow(ai.last_auto_follow);
-      }
-    }
+    // Auto-Follow Inspector
+    dispatchAutoFollow(ai.last_auto_follow, behind);
 
     // Piggyback readings into instruments when idle (also clear stale readings when absent, #56)
     if (!state.demoTimer && !state.pollingActive) {
@@ -2014,7 +2031,7 @@
       rail_caption: "Lokalny interfejs 127.0.0.1 bez możliwości zapisu do ECU. Wszystkie zmiany wykonuje MCP z weryfikacją SafetyGate.",
       h1_overview: "Stanowisko diagnostyczne AI",
       lead_overview: "Nasłuch strumienia MCP w trybie pasywnym. Wywołania narzędzi pojawiają się na żywo.",
-      dme_protected: "DME 0x12 / 0x13 chronione",
+      dme_unknown: "DME: status nieznany",
       follow_ai: "Śledź kontekst AI",
       h2_ecu_topology: "Topologia sterowników ECU",
       key_ok: "Odpowiada",
@@ -2142,7 +2159,7 @@
       rail_caption: "Local 127.0.0.1 read-only cockpit with zero ECU write endpoints. All writes go through MCP with SafetyGate.",
       h1_overview: "AI Diagnostic Workbench",
       lead_overview: "Passive MCP event stream monitor. Tool calls appear live as the assistant works.",
-      dme_protected: "DME 0x12 / 0x13 protected",
+      dme_unknown: "DME: status unknown",
       follow_ai: "Auto-follow AI context",
       h2_ecu_topology: "ECU Topology Matrix",
       key_ok: "Responding",
@@ -2270,7 +2287,7 @@
       rail_caption: "Lokalt gränssnitt på 127.0.0.1 utan skrivning till styrdon. Alla skrivningar går via MCP med kontroll i SafetyGate.",
       h1_overview: "AI-diagnosstation",
       lead_overview: "Passiv avlyssning av MCP-händelseströmmen. Verktygsanrop visas live medan assistenten arbetar.",
-      dme_protected: "DME 0x12 / 0x13 skyddade",
+      dme_unknown: "DME: status okänd",
       follow_ai: "Följ AI-kontext",
       h2_ecu_topology: "Styrdonstopologi (ECU)",
       key_ok: "Svarar",
@@ -2482,13 +2499,12 @@
     // A live sample that arrives first may already have adopted a server instance (for example one that
     // restarted meanwhile). The delayed bootstrap snapshot then does not switch back to, or retire, it:
     // the stream brings the current snapshot.
-    const ctxAtDispatch = `${state.liveCtxInstance}:${state.liveCtxGen}`;
+    const ctxAtDispatch = liveCtxKey();
     const initial = await fetchJson("/api/state");
-    const ctxMoved = `${state.liveCtxInstance}:${state.liveCtxGen}` !== ctxAtDispatch;
-    const superseded = ctxMoved && initial?.ui_instance !== state.liveCtxInstance;
     if (initial && initial.ok) {
-      // A superseded snapshot is skipped; the shield stays unknown until the stream delivers one.
-      if (!superseded) applyStateSnapshot(initial);
+      // A superseded snapshot is skipped; the shield and the DME lock stay unknown until the stream
+      // delivers one.
+      if (!bootstrapSuperseded(ctxAtDispatch, initial)) applyStateSnapshot(initial);
     } else {
       const sp = $("#shield-pill");
       if (sp) {

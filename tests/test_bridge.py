@@ -10418,7 +10418,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r11.status_code == 409, r11.text
     assert r11.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
     assert not {"scalars", "readings"} & set(r11.json())
-    assert arb.status()["vehicle_context_generation"] > gen_before11
+    # The hook did clear the context: the recorded target is gone, not just a newer generation.
+    assert arb.status()["vehicle_context_generation"] > gen_before11 and arb.last_vehicle() == {}
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
     assert st4["ui_instance"] == inst
@@ -10810,15 +10811,18 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
-    # A behind snapshot never dispatches Auto-Follow: its result may belong to the previous vehicle.
-    assert 'if (!behind && $("#chk-autofollow").checked && ai.last_auto_follow) {' in snapshot
-    # The bootstrap snapshot is skipped when a live sample adopted another server instance while it
-    # was in flight, so it cannot retire the running instance.
+    # Auto-Follow goes through dispatchAutoFollow with the snapshot's behind flag (behaviour tested in
+    # test_ui_auto_follow_and_bootstrap_behaviour).
+    assert "dispatchAutoFollow(ai.last_auto_follow, behind);" in snapshot
+    assert "renderAutoFollow(" not in snapshot
+    # The bootstrap context is captured before the request and compared after the response.
     boot = js_function("boot")
-    assert boot.index("const ctxAtDispatch = `${state.liveCtxInstance}:${state.liveCtxGen}`;") < boot.index('const initial = await fetchJson("/api/state");')
-    assert "const superseded = ctxMoved && initial?.ui_instance !== state.liveCtxInstance;" in boot
-    assert "if (!superseded) applyStateSnapshot(initial);" in boot
+    assert boot.index("const ctxAtDispatch = liveCtxKey();") < boot.index('const initial = await fetchJson("/api/state");') < boot.index("if (!bootstrapSuperseded(ctxAtDispatch, initial)) applyStateSnapshot(initial);")
     assert boot.count("applyStateSnapshot(") == 1
+    # Before any snapshot the DME lock is unknown (warning), never shown as protected or unlocked.
+    index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
+    assert '<span class="tag tag-warn mono" id="hero-dme-lock" data-i18n="dme_unknown">DME: status nieznany</span>' in index_html
+    assert "dme_protected" not in app_js
 
 def test_ui_live_context_tracker_behaviour() -> None:
     """noteLiveContext in app.js, run in node: generations, replays, restarts and retired instances."""
@@ -10848,6 +10852,41 @@ def test_ui_live_context_tracker_behaviour() -> None:
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
+
+
+def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
+    """dispatchAutoFollow and bootstrapSuperseded in app.js, run in node with stubs."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: Auto-Follow and bootstrap behaviour are not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    script = (
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '' };\n"
+        "const chk = { checked: true };\n const $ = () => chk;\n"
+        "const rendered = [];\n function renderAutoFollow(af) { rendered.push(af.ts); }\n"
+        + fn("noteLiveContext") + "\n" + fn("dispatchAutoFollow") + "\n" + fn("liveCtxKey") + "\n" + fn("bootstrapSuperseded") + "\n"
+        "const r = [];\n"
+        "const old = { ts: 1, type: 'health_report' };\n"
+        "dispatchAutoFollow(old, true); r.push(rendered.length);\n"  # behind: not rendered
+        "dispatchAutoFollow(old, false); r.push(rendered.length);\n"  # same result in a current snapshot: still not rendered
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.join());\n"  # a new result is rendered once
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.length);\n"
+        "chk.checked = false; dispatchAutoFollow({ ts: 3, type: 'health_report' }, false); r.push(rendered.length);\n"
+        # Bootstrap: requested before any context; a live sample adopts instance b meanwhile.
+        "let k = liveCtxKey(); noteLiveContext('b', 1);\n"
+        "r.push(bootstrapSuperseded(k, { ui_instance: 'a' }), bootstrapSuperseded(k, { ui_instance: 'b' }));\n"
+        "r.push(noteLiveContext('b', 1), state.liveCtxInstance);\n"  # b stays current and accepted
+        # Nothing moved while the request was in flight: the snapshot is applied as usual.
+        "k = liveCtxKey(); r.push(bootstrapSuperseded(k, { ui_instance: 'c' }));\n"
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, True, False, "same", "b", False]
 
 
 def test_ui_live_wait_message_behaviour() -> None:
