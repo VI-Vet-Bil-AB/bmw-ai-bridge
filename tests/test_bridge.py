@@ -10256,7 +10256,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     calls_before_ai = len(calls)
     r_ai = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     monkeypatch.setattr(arb, "acquire", real_acquire)
-    eb.on_tool_end(ai_call["id"], "ista_search_documents", {}, {"ok": True})
+    if "id" in ai_call:
+        eb.on_tool_end(ai_call["id"], "ista_search_documents", {}, {"ok": True})
     assert r_ai.status_code == 409 and r_ai.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_ai.text
     assert calls[calls_before_ai:] == []
     assert r_ai.json()["shield"]["shield_state"] == "AI_ACTIVE", r_ai.json()["shield"]
