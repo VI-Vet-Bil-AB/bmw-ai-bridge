@@ -10789,7 +10789,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert "const ctxChange = classifySnapshot(raw, fresh);" in snapshot
     assert "applyStateSnapshot(parsed, true);" in js_function("onSseState")
     poll_fn = js_function("pollLiveOnce")
-    assert "noteSeenInstance(data.ui_instance);" in poll_fn
+    assert "noteSeenInstance(data.ui_instance, data.vehicle_context_generation);" in poll_fn
     assert "!state.liveCtxAwaitFresh && state.latest?.shield" in poll_fn
     assert "ai_active: false, current_tool: \"\", pending_plan_hash_prefix: \"\"" in js_function("behindView")
     assert 'const behind = ctxChange === "stale" || ctxChange === "pending";' in snapshot
@@ -11128,6 +11128,12 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  const busyPoll = pollLiveOnce(1); await tick();\n"
         "  if (samples.length !== nS + 1) throw new Error('Busy shield dispatched a poll');\n await busyPoll;\n"
         "  r.busy = [pauses.length, samples.length - nS, state.liveCtxAwaitFresh, pauses[pauses.length - 1]?.reason];\n"
+        # A newer generation seen during a confirmation rejects an older answer from the same instance.
+        "  onSseState(snap('m', 0, 'm0'));\n onSseState(snap('m', 2, 'm2'));\n onSseState(snap('m', 1, 'm1-late'));\n"
+        "  reqs[reqs.length - 1].res(snap('m', 1, 'get-m1'));\n await tick();\n"
+        "  r.olderGen = [state.liveCtxPending, state.liveCtxGen];\n"
+        "  fire(0);\n reqs[reqs.length - 1].res(snap('m', 2, 'get-m2'));\n await tick();\n"
+        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11166,6 +11172,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["demo"] == 0
     assert r["demoStopped"] == [0, "DEMO"]
     assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
+    assert r["olderGen"] == [True, 0]  # m reported generation 2 during the request: generation 1 is not adopted
+    assert r["newerGen"] == [False, "m", 2]
     assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
     assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
@@ -11183,6 +11191,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
         ["i0", "pending"], ["j0", "pending"], ["j0-fresh", "same"], ["j0-fresh", "pending"],
         ["j0-buffered", "pending"], ["j0-fresh", "pending"], ["k-busy", "same"],
+        ["k-busy", "pending"], ["m0", "pending"], ["m2", "pending"], ["m1-late", "pending"], ["k-busy", "pending"],
     ]
 
 

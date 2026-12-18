@@ -1533,8 +1533,9 @@
     maskLiveGauges();
     // Header, safety view and DME settings of the cached snapshot are shown as unknown too.
     if (state.latest) applyStateSnapshot(state.latest);
-    // Every instance seen while the request is in flight, so a later event cannot hide an earlier one.
-    const seenDuring = new Set();
+    // Every instance seen while the request is in flight, with the highest generation seen for it, so a
+    // later event cannot hide an earlier one and an older answer cannot move the generation backwards.
+    const seenDuring = new Map();
     state.liveCtxSeenDuring = seenDuring;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 5000);
@@ -1545,7 +1546,7 @@
       const gen = snap?.arbiter?.vehicle_context_generation;
       const valid = Boolean(snap && snap.ok && typeof inst === "string" && inst && Number.isInteger(gen));
       if (state.liveCtxSeenDuring === seenDuring) state.liveCtxSeenDuring = null;
-      const contradicted = valid && [...seenDuring].some((other) => other !== inst);
+      const contradicted = valid && [...seenDuring].some(([other, seenGen]) => other !== inst || seenGen > gen);
       if (!valid || contradicted) {
         if (state.liveCtxPending) scheduleConfirmRetry(valid ? 0 : 2000);
         return;
@@ -1559,9 +1560,11 @@
 
   // Read-only check used while the SSE stream is down: is this context behind the one already shown?
   // Records which server instances sent events or samples while a confirmation is in flight.
-  function noteSeenInstance(instance) {
-    if (typeof instance !== "string" || !instance || !state.liveCtxSeenDuring) return;
-    state.liveCtxSeenDuring.add(instance);
+  function noteSeenInstance(instance, gen) {
+    const seen = state.liveCtxSeenDuring;
+    if (typeof instance !== "string" || !instance || !seen) return;
+    const g = Number.isInteger(gen) ? gen : -1;
+    if (!seen.has(instance) || g > seen.get(instance)) seen.set(instance, g);
   }
 
   function liveContextBehind(instance, gen) {
@@ -1615,7 +1618,7 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
-      noteSeenInstance(data.ui_instance);
+      noteSeenInstance(data.ui_instance, data.vehicle_context_generation);
       // A sample requested before the latest confirmation may predate a latch or a restart: it is not
       // shown. A latched bus still stops polling. Its context still counts: another instance starts a
       // new confirmation, and a newer generation from the confirmed instance (this poll's own
@@ -2118,7 +2121,7 @@
   // A state event: its server instance is recorded for any confirmation in flight before it is applied.
   function onSseState(parsed) {
     state.sseLost = false;
-    noteSeenInstance(parsed.ui_instance);
+    noteSeenInstance(parsed.ui_instance, parsed.arbiter?.vehicle_context_generation);
     applyStateSnapshot(parsed, true);
   }
 
