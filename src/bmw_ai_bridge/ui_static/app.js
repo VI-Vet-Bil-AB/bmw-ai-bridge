@@ -133,6 +133,7 @@
     mode: "observer",
     latest: null,
     lastAutoFollowKey: "",
+    autoFollowSuppressed: new Set(), // results seen in a behind snapshot: never rendered
     esysLoaded: false,
     esysData: null,
 
@@ -320,15 +321,19 @@
     return { ...st, ai_state: ai, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
   }
 
-  // Shows the latest AI result in the inspector once. A result first seen in a behind snapshot may
-  // belong to the previous vehicle: it is marked as seen and never rendered, also not when a later
-  // snapshot still carries it.
+  // Shows the latest AI result in the inspector once. A result seen in a behind snapshot may belong to
+  // the previous vehicle: it is suppressed for good (also while Auto-Follow is off), so a later
+  // snapshot that still carries it, or a replay of an older cached one, never renders it.
   function dispatchAutoFollow(af, behind) {
-    if (!af || !$("#chk-autofollow").checked) return;
+    if (!af) return;
     const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
-    if (afKey === state.lastAutoFollowKey) return;
+    if (behind) {
+      state.autoFollowSuppressed.add(afKey);
+      return;
+    }
+    if (!$("#chk-autofollow").checked || afKey === state.lastAutoFollowKey || state.autoFollowSuppressed.has(afKey)) return;
     state.lastAutoFollowKey = afKey;
-    if (!behind) renderAutoFollow(af);
+    renderAutoFollow(af);
   }
 
   // The live context as one comparable key (server instance and generation).

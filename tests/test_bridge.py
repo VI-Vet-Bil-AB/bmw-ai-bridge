@@ -10823,6 +10823,10 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
     assert '<span class="tag tag-warn mono" id="hero-dme-lock" data-i18n="dme_unknown">DME: status nieznany</span>' in index_html
     assert "dme_protected" not in app_js
+    # Every language says "unknown" before a snapshot, so a language switch cannot claim protection.
+    for label in ('dme_unknown: "DME: status nieznany",', 'dme_unknown: "DME: status unknown",', 'dme_unknown: "DME: status okänd",'):
+        assert label in app_js
+    assert app_js.count("dme_unknown:") == 3
 
 def test_ui_live_context_tracker_behaviour() -> None:
     """noteLiveContext in app.js, run in node: generations, replays, restarts and retired instances."""
@@ -10865,7 +10869,7 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
     script = (
-        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '' };\n"
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set(), lastAutoFollowKey: '', autoFollowSuppressed: new Set() };\n"
         "const chk = { checked: true };\n const $ = () => chk;\n"
         "const rendered = [];\n function renderAutoFollow(af) { rendered.push(af.ts); }\n"
         + fn("noteLiveContext") + "\n" + fn("dispatchAutoFollow") + "\n" + fn("liveCtxKey") + "\n" + fn("bootstrapSuperseded") + "\n"
@@ -10876,6 +10880,17 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
         "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.join());\n"  # a new result is rendered once
         "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.length);\n"
         "chk.checked = false; dispatchAutoFollow({ ts: 3, type: 'health_report' }, false); r.push(rendered.length);\n"
+        # Seen behind while Auto-Follow is off: still suppressed once it is switched on again.
+        "dispatchAutoFollow({ ts: 4, type: 'health_report' }, true); chk.checked = true;\n"
+        "dispatchAutoFollow({ ts: 4, type: 'health_report' }, false); r.push(rendered.length);\n"
+        # behind B, then behind A, then a replay of the cached current A, then current B: nothing renders.
+        "dispatchAutoFollow({ ts: 6, type: 'health_report' }, true); dispatchAutoFollow({ ts: 5, type: 'health_report' }, true);\n"
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # The context key changes with either part (generation or instance) and stays stable on a replay.
+        "const keys = []; noteLiveContext('x', 1); keys.push(liveCtxKey()); noteLiveContext('x', 1); keys.push(liveCtxKey());\n"
+        "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2); keys.push(liveCtxKey());\n"
+        "r.push(keys[0] === keys[1], keys[1] !== keys[2], keys[2] !== keys[3]);\n"
+        "state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxRetired = new Set();\n"
         # Bootstrap: requested before any context; a live sample adopts instance b meanwhile.
         "let k = liveCtxKey(); noteLiveContext('b', 1);\n"
         "r.push(bootstrapSuperseded(k, { ui_instance: 'a' }), bootstrapSuperseded(k, { ui_instance: 'b' }));\n"
@@ -10886,7 +10901,7 @@ def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, True, False, "same", "b", False]
+    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", True, True, True, True, False, "same", "b", False]
 
 
 def test_ui_live_wait_message_behaviour() -> None:
