@@ -10604,7 +10604,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A latch notice survives a later forced reset until polling is started again.
     start_fn = js_function("startLivePolling")
     # Restarting replaces the latch notice on screen too, even when the mode stays "live".
-    assert start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch) {")
+    assert start_fn.index("const hadLatch = Boolean(state.liveLatch);") < start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch) {")
     restart_latch = start_fn[start_fn.index("if (hadLatch) {"):]
     assert "emptyTelemetryHtml" not in restart_latch
     assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;' in restart_latch
@@ -10714,3 +10714,41 @@ def test_ui_live_context_tracker_behaviour() -> None:
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
+
+
+def test_ui_live_wait_message_behaviour() -> None:
+    """startLivePolling/stopLivePolling in app.js, run in node with a stubbed grid."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the live wait message behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    script = (
+        "const cls = () => ({ add() {}, remove() {}, contains() { return true; } });\n"
+        "const grid = { innerHTML: '' };\n"
+        "const $ = (sel) => sel === '#raw-readings-grid' ? grid\n"
+        "  : sel === '#raw-readings-grid [data-live-wait]' ? (grid.innerHTML.includes('data-live-wait') ? {} : null)\n"
+        "  : { classList: cls() };\n"
+        "const Lspan = (pl, en, sv) => en;\n"
+        "const emptyTelemetryHtml = () => 'IDLE';\n"
+        "const state = { liveLatch: null, telemetryMode: 'live' };\n"
+        "function cancelLivePoll() {}\n function stopDemoMode() {}\n function setMode(m) { state.telemetryMode = m; }\n"
+        "function pollLiveOnce() {}\n"
+        # Same mode: the reset keeps the grid, so only the latch branch can replace the latch notice.
+        "function resetTelemetryBuffer(mode) {}\n"
+        + fn("stopLivePolling") + "\n" + fn("startLivePolling") + "\n"
+        "const r = [];\n"
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling();\n"
+        "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
+        "stopLivePolling(); r.push(grid.innerHTML);\n"  # waiting -> idle
+        "grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"  # reading stays
+        "grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"  # error stays
+        "grid.innerHTML = 'SAMPLE'; startLivePolling(); r.push(grid.innerHTML);\n"  # no latch: history stays
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE"]
