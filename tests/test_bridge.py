@@ -11322,23 +11322,38 @@ def test_ui_idle_gauges_clear_on_latch_behaviour() -> None:
     guard = "    if (!state.demoTimer && !state.pollingActive) {"
     assert app_js.count(guard) == 1
     block = app_js[app_js.index(guard):].split("\n    }\n", 1)[0] + "\n    }"
+    # The fields the idle block reads come from the snapshot through the production lookups.
+    lookups = [
+        "    const shield = st.shield || {};",
+        "    const vctx = st.vehicle_context || {};",
+        "    const arb = st.arbiter || {};",
+        '    const shState = shield.shield_state || "UNKNOWN";',
+    ]
+    snapshot = app_js[app_js.index("function applyStateSnapshot("):app_js.index(guard)]
+    for line in lookups:
+        assert snapshot.count(line) == 1, line
     script = (
         "const calls = [];\n function updateInstrument(id, v) { calls.push([id, v]); }\n"
-        "function idleRun(state, shState, arb, vctx) {\n" + block + "\n }\n"
+        "function idleRun(state, st) {\n" + "\n".join(lookups) + "\n" + block + "\n }\n"
         "const vctx = { voltage_v: 12.6, rpm: 800, vehicle_speed_kmh: 5 };\n"
         "const idle = { demoTimer: null, pollingActive: false, liveLatch: null };\n"
         "const r = [];\n"
-        "const run = (st, sh, arb) => { calls.length = 0; idleRun(st, sh, arb, vctx); r.push(calls.map((c) => c[1])); };\n"
-        "run(idle, 'SAFE', {});\n"  # no latch: the stored readings are shown
-        "run(idle, 'UNRESOLVED_LATCH', {});\n"  # shield-only latch
-        "run(idle, 'SAFE', { unresolved_operation: { active: true } });\n"  # arbiter-only latch
-        "run({ ...idle, liveLatch: { ts: 1 } }, 'SAFE', {});\n"  # latch seen by this tab
-        "run({ ...idle, pollingActive: true }, 'SAFE', {});\n"  # live polling owns the gauges
+        "const run = (st, shield, arbiter) => {\n"
+        "  calls.length = 0; idleRun(st, { vehicle_context: vctx, shield, arbiter });\n"
+        "  r.push(calls.slice().sort((a, b) => a[0].localeCompare(b[0])));\n"
+        "};\n"
+        "run(idle, { shield_state: 'CLEAR' }, {});\n"  # no latch: the stored readings are shown
+        "run(idle, { shield_state: 'UNRESOLVED_LATCH' }, {});\n"  # shield-only latch
+        "run(idle, { shield_state: 'CLEAR' }, { unresolved_operation: { active: true } });\n"  # arbiter-only latch
+        "run({ ...idle, liveLatch: { ts: 1 } }, { shield_state: 'CLEAR' }, {});\n"  # latch seen by this tab
+        "run({ ...idle, pollingActive: true }, { shield_state: 'CLEAR' }, {});\n"  # live polling owns the gauges
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [[12.6, 800, 5], [None, None, None], [None, None, None], [None, None, None], []]
+    shown = [["inst-rpm", 800], ["inst-speed", 5], ["inst-volt", 12.6]]
+    cleared = [["inst-rpm", None], ["inst-speed", None], ["inst-volt", None]]
+    assert json.loads(out.stdout) == [shown, cleared, cleared, cleared, []]
 
 
 def test_ui_live_wait_message_behaviour() -> None:
