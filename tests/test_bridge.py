@@ -6513,6 +6513,10 @@ def test_wave14_zero_write_ui_cockpit_and_ai_shield(cfg, tmp_path, monkeypatch):
         # The latch notice is localized: liveErrorHtml needs nonblank PL, EN and SV text to relabel it.
         unres_i18n = r_unres.json().get("error_i18n") or {}
         assert all(isinstance(unres_i18n.get(k), str) and unres_i18n[k].strip() for k in ("pl", "en", "sv")), unres_i18n
+        # Each locale says, in its own language, that the process may still be running.
+        assert "może nadal działać" in unres_i18n["pl"]
+        assert "may still be running" in unres_i18n["en"]
+        assert "kan fortfarande köra" in unres_i18n["sv"]
         assert (orch.arbiter.status().get("unresolved_operation") or {}).get("active") is True
 
         # Subsequent sample MUST yield with 409 UNRESOLVED_LATCH!
@@ -10589,7 +10593,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     start_fn = js_function("startLivePolling")
     # Restarting replaces the latch notice on screen too, even when the mode stays "live".
     restart_latch = start_fn[start_fn.index("if (state.liveLatch) {"):start_fn.index('resetTelemetryBuffer("live");')]
-    assert "state.liveLatch = null;" in restart_latch and '$("#raw-readings-grid").innerHTML = emptyTelemetryHtml();' in restart_latch
+    assert "state.liveLatch = null;" in restart_latch and "emptyTelemetryHtml" not in restart_latch
+    assert 'Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")' in restart_latch
     latch_fn = js_function("showLiveLatch")
     assert "stopLivePolling();" in latch_fn
     # Only the message is kept, so a later reset renders it in the language selected then.

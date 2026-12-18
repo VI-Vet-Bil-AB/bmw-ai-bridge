@@ -1642,7 +1642,8 @@
     // A previous latch notice is replaced on restart; same-vehicle history stays.
     if (state.liveLatch) {
       state.liveLatch = null;
-      $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();
+      // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
+      $("#raw-readings-grid").innerHTML = `<div class="empty-box"><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
     }
     resetTelemetryBuffer("live");
     setMode("live");
