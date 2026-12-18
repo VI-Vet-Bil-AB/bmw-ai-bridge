@@ -1376,10 +1376,6 @@ def create_ui_app(
                     sh_it = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external())
                     if not sh_it["live_polling_allowed"]:
                         return 409, {"ok": False, "error_code": "ERR_AI_PRIORITY_YIELD", "error": sh_it["reason_pl"], "shield": sh_it, "readings": readings, "scalars": scalars}
-                    # Checked again before every read, so a context change stops the poll before it
-                    # reaches the bus; record_vehicle_context still guards the result.
-                    if eff_arbiter.vehicle_context_generation() != expect_gen:
-                        return 409, _vehicle_changed_payload()
                     try:
                         with eff_arbiter.acquire(
                             "ediabas",
@@ -1388,6 +1384,11 @@ def create_ui_app(
                             target_ip=eff_enet_ip,
                             timeout_s=0.15,
                         ):
+                            # Checked again with the bus held, right before every read, so a context
+                            # change (also one made while waiting for the bus) stops the poll before it
+                            # reaches the vehicle; record_vehicle_context still guards the result.
+                            if eff_arbiter.vehicle_context_generation() != expect_gen:
+                                return 409, _vehicle_changed_payload()
                             rd = client.call(
                                 "ediabas_job",
                                 {

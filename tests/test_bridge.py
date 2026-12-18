@@ -10164,7 +10164,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
 
     # 3d. A poll that is still reading when the vehicle context changes does not record its stale result.
     holder[0].mode = "swap_mid_read"
+    calls_before_stale = len(calls)
     r_stale = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    # The poll stops at the next channel: only the read that was already running reached the bus.
+    assert [c["cmd"] for c in calls[calls_before_stale:]] == ["ediabas_job"]
     assert r_stale.status_code == 409 and r_stale.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_stale.text
     ei_stale = r_stale.json()["error_i18n"]
     assert all(isinstance(ei_stale[k], str) and ei_stale[k].strip() for k in ("pl", "en", "sv"))
@@ -10174,17 +10177,68 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     # A context cleared mid-read (vehicle_connect to another target) is not refilled with the old sample.
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
     holder[0].mode = "clear_mid_read"
+    calls_before_cleared = len(calls)
     r_cleared = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert [c["cmd"] for c in calls[calls_before_cleared:]] == ["ediabas_job"]
     assert r_cleared.status_code == 409 and r_cleared.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_cleared.text
     assert arb.last_vehicle() == {}
     # A target-only change (same VIN) during the read also refuses the old sample.
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
     holder[0].mode = "retarget_mid_read"
+    calls_before_retarget = len(calls)
     r_retarget = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert [c["cmd"] for c in calls[calls_before_retarget:]] == ["ediabas_job"]
     assert r_retarget.status_code == 409 and r_retarget.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_retarget.text
     v_rt = arb.last_vehicle()
     assert v_rt.get("vin") == "WBA00000000000000" and v_rt.get("target_ip") == "169.254.3.14"
     assert all(v_rt.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    # 3e. With a single channel there is no next channel to stop at: the final record refuses the
+    # stale sample, so nothing is returned or recorded.
+    holder[0].mode = "clear_mid_read"
+    one_item = [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]
+    calls_before_one = len(calls)
+    r_one = client.post("/api/live/sample", json={"items": one_item})
+    assert r_one.status_code == 409 and r_one.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_one.text
+    assert {"scalars", "readings"}.isdisjoint(r_one.json())
+    assert [c["cmd"] for c in calls[calls_before_one:]] == ["ediabas_job"]
+    assert arb.last_vehicle() == {}
+    # 3f. A context change while the poll waits for the bus stops it before its first read.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    real_acquire = arb.acquire
+    retarget_on_acquire = {"armed": True}
+
+    def _acquire_after_retarget(*a, **kw):
+        if retarget_on_acquire["armed"]:
+            retarget_on_acquire["armed"] = False
+            arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.15")
+        return real_acquire(*a, **kw)
+
+    monkeypatch.setattr(arb, "acquire", _acquire_after_retarget)
+    calls_before_acq = len(calls)
+    r_acq = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "acquire", real_acquire)
+    assert retarget_on_acquire["armed"] is False
+    assert r_acq.status_code == 409 and r_acq.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_acq.text
+    assert calls[calls_before_acq:] == []
+    assert arb.last_vehicle().get("target_ip") == "169.254.3.15"
+    # 3g. A context change between the request's context read and the first poll check (here while the
+    # worker client is created) stops the poll before ENET discovery.
+    arb.clear_vehicle_context()
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+
+    def _make_fake_after_clear(c):
+        arb.clear_vehicle_context()
+        return _make_fake(c)
+
+    monkeypatch.setattr(ui_mod, "IstaDotNetClient", _make_fake_after_clear)
+    client_pre = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
+    calls_before_pre = len(calls)
+    r_pre = client_pre.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "IstaDotNetClient", _make_fake)
+    assert r_pre.status_code == 409 and r_pre.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_pre.text
+    assert calls[calls_before_pre:] == []
+    assert arb.last_vehicle() == {}
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
@@ -10321,15 +10375,6 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     assert gen_dcan != gen_enet
     assert arb.vehicle_context_generation() == gen_dcan
 
-    # The live poll revalidates the generation before reusing a cached target and before every read.
-    ui_src = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_server.py").read_text(encoding="utf-8")
-    poll_src = ui_src[ui_src.index("def _poll_once("):]
-    recheck = "if eff_arbiter.vehicle_context_generation() != expect_gen:\n"
-    first = poll_src.index(recheck)
-    assert first < poll_src.index("with _ui_enet_cache_lock:")
-    second = poll_src.index(recheck, first + 1)
-    assert second < poll_src.index('with eff_arbiter.acquire(\n                            "ediabas",\n                            "ui_live_gauges_ro",')
-    assert poll_src[second:].split("\n", 2)[1].strip() == "return 409, _vehicle_changed_payload()"
     assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
     assert arb.last_vehicle().get("interface") == "DCAN"
 
