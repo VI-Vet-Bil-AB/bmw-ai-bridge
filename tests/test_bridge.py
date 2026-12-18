@@ -10578,14 +10578,18 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A forced reset also clears the raw readings of the previous source or vehicle.
     reset_fn = js_function("resetTelemetryBuffer")
     force_block = reset_fn[reset_fn.index("if (force ||"):]
-    assert '$("#raw-readings-grid").innerHTML = state.liveLatchHtml' in force_block and 'data-i18n="empty_telemetry"' in force_block
+    assert '$("#raw-readings-grid").innerHTML = state.liveLatch ? liveErrorHtml(state.liveLatch) : emptyTelemetryHtml();' in force_block
+    assert 'data-i18n="empty_telemetry"' in js_function("emptyTelemetryHtml")
     # A latch notice survives a later forced reset until polling is started again.
     start_fn = js_function("startLivePolling")
-    assert start_fn.index("state.liveLatchHtml = null;") < start_fn.index('resetTelemetryBuffer("live");')
+    # Restarting replaces the latch notice on screen too, even when the mode stays "live".
+    restart_latch = start_fn[start_fn.index("if (state.liveLatch) {"):start_fn.index('resetTelemetryBuffer("live");')]
+    assert "state.liveLatch = null;" in restart_latch and '$("#raw-readings-grid").innerHTML = emptyTelemetryHtml();' in restart_latch
     latch_fn = js_function("showLiveLatch")
     assert "stopLivePolling();" in latch_fn
-    assert "state.liveLatchHtml = liveErrorHtml(data);" in latch_fn
-    assert '$("#raw-readings-grid").innerHTML = state.liveLatchHtml;' in latch_fn
+    # Only the message is kept, so a later reset renders it in the language selected then.
+    assert "state.liveLatch = { error: data.error, error_i18n: data.error_i18n };" in latch_fn
+    assert '$("#raw-readings-grid").innerHTML = liveErrorHtml(state.liveLatch);' in latch_fn
     assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot

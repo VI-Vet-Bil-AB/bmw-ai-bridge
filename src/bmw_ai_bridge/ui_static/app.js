@@ -1320,6 +1320,10 @@
     }
   }
 
+  function emptyTelemetryHtml() {
+    return `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
+  }
+
   function resetTelemetryBuffer(newMode, force = false) {
     // Every start of a source (demo, live, another vehicle) clears the gauges, so nothing from
     // before is shown as current until a new sample arrives.
@@ -1329,8 +1333,8 @@
       resetPeaks();
       // Raw readings of the previous source or vehicle are not shown under the new one. A latched bus
       // stays explained until polling is started again.
-      $("#raw-readings-grid").innerHTML = state.liveLatchHtml
-        || `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
+      // Rendered now, so it is in the current language.
+      $("#raw-readings-grid").innerHTML = state.liveLatch ? liveErrorHtml(state.liveLatch) : emptyTelemetryHtml();
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
@@ -1435,8 +1439,8 @@
   // A latched bus stops polling and keeps its explanation in the raw readings panel.
   function showLiveLatch(data) {
     stopLivePolling();
-    state.liveLatchHtml = liveErrorHtml(data);
-    $("#raw-readings-grid").innerHTML = state.liveLatchHtml;
+    state.liveLatch = { error: data.error, error_i18n: data.error_i18n };
+    $("#raw-readings-grid").innerHTML = liveErrorHtml(state.liveLatch);
   }
 
   async function pollLiveOnce(expectedGen) {
@@ -1635,7 +1639,11 @@
   function startLivePolling() {
     stopDemoMode();
     stopLivePolling();
-    state.liveLatchHtml = null;
+    // A previous latch notice is replaced on restart; same-vehicle history stays.
+    if (state.liveLatch) {
+      state.liveLatch = null;
+      $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();
+    }
     resetTelemetryBuffer("live");
     setMode("live");
     state.pollingGen = (state.pollingGen || 0) + 1;
