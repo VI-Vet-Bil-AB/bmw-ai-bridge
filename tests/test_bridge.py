@@ -10599,7 +10599,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A forced reset also clears the raw readings of the previous source or vehicle.
     reset_fn = js_function("resetTelemetryBuffer")
     force_block = reset_fn[reset_fn.index("if (force ||"):]
-    assert '$("#raw-readings-grid").innerHTML = state.liveLatch ? liveErrorHtml(state.liveLatch) : emptyTelemetryHtml();' in force_block
+    assert '$("#raw-readings-grid").innerHTML = state.liveLatch' in force_block
     assert 'data-i18n="empty_telemetry"' in js_function("emptyTelemetryHtml")
     # A latch notice survives a later forced reset until polling is started again.
     start_fn = js_function("startLivePolling")
@@ -10607,7 +10607,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert start_fn.index("const hadLatch = Boolean(state.liveLatch);") < start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch || $('#raw-readings-grid [data-i18n=\"empty_telemetry\"]')) {")
     restart_latch = start_fn[start_fn.index("if (hadLatch || "):]
     assert "emptyTelemetryHtml" not in restart_latch
-    assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;' in restart_latch
+    assert '$("#raw-readings-grid").innerHTML = liveWaitHtml();' in restart_latch
+    assert 'data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}' in js_function("liveWaitHtml")
     # Stop replaces only that wait message with the idle hint.
     assert 'if ($("#raw-readings-grid [data-live-wait]")) $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();' in js_function("stopLivePolling")
     latch_fn = js_function("showLiveLatch")
@@ -10738,8 +10739,9 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const state = { liveLatch: null, telemetryMode: 'live' };\n"
         "function cancelLivePoll() {}\n function stopDemoMode() {}\n function setMode(m) { state.telemetryMode = m; }\n"
         "function pollLiveOnce() {}\n"
-        # Same mode: the reset keeps the grid, so only the latch branch can replace the latch notice.
-        "function resetTelemetryBuffer(mode) {}\n"
+        "const INSTRUMENTS = {};\n function updateInstrument() {}\n function resetPeaks() {}\n function drawAllCharts() {}\n"
+        "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
+        + fn("liveWaitHtml") + "\n" + fn("resetTelemetryBuffer") + "\n"
         + fn("stopLivePolling") + "\n" + fn("startLivePolling") + "\n"
         "const r = [];\n"
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling();\n"
@@ -10751,8 +10753,12 @@ def test_ui_live_wait_message_behaviour() -> None:
         # Latch -> restart -> stop -> start again: the idle hint never stays while polling is on.
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling(); stopLivePolling(); startLivePolling();\n"
         "r.push(grid.innerHTML.includes('data-live-wait'));\n"
+        # A newer vehicle snapshot forces a reset while polling waits: still the wait message, not idle.
+        "resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
+        # The same forced reset when polling is off shows the idle hint.
+        "stopLivePolling(); resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True]
+    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE"]

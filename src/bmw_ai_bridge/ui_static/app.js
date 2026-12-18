@@ -1320,6 +1320,11 @@
     }
   }
 
+  // Shown while live polling waits for its first sample; stopLivePolling turns it back into the idle hint.
+  function liveWaitHtml() {
+    return `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
+  }
+
   function emptyTelemetryHtml() {
     return `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
   }
@@ -1334,7 +1339,10 @@
       // Raw readings of the previous source or vehicle are not shown under the new one. A latched bus
       // stays explained until polling is started again.
       // Rendered now, so it is in the current language.
-      $("#raw-readings-grid").innerHTML = state.liveLatch ? liveErrorHtml(state.liveLatch) : emptyTelemetryHtml();
+      // While live polling is on (possibly paused), a neutral wait replaces the idle "start a read" hint.
+      $("#raw-readings-grid").innerHTML = state.liveLatch
+        ? liveErrorHtml(state.liveLatch)
+        : (state.pollingActive && newMode === "live" ? liveWaitHtml() : emptyTelemetryHtml());
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
@@ -1647,7 +1655,7 @@
       // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
       // Real readings are kept; only a latch notice or the idle hint is replaced.
       // Written after the mode reset, so a reset from another mode cannot replace it.
-      $("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
+      $("#raw-readings-grid").innerHTML = liveWaitHtml();
     }
     setMode("live");
     state.pollingGen = (state.pollingGen || 0) + 1;
