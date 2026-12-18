@@ -10381,8 +10381,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert gen_end > gen_start
     assert r9.json()["vehicle_context_generation"] == gen_end
     inst = r9.json()["ui_instance"]
-    # 16 hex digits of start time, then 8 random hex digits (the browser orders instances by the first part).
-    assert isinstance(inst, str) and re.fullmatch(r"[0-9a-f]{24}", inst), inst
+    assert isinstance(inst, str) and inst
     # A clear right after the record moves the arbiter on before the response is built: the sample
     # belongs to the previous context, so it is answered as a vehicle change without readings.
     captured: dict[str, int] = {}
@@ -10447,12 +10446,19 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r12.status_code == 503, r12.text
     d12 = r12.json()
     assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is False, d12
-    assert d12["scalars"]["rpm"]["value"] == 1515.0, d12
+    assert d12["scalars"]["rpm"]["value"] == 1515.0 and d12["readings"]["rpm"]["ok"] is True, d12
     # The failed channel keeps its diagnostic, so the operator sees why the bus latched.
     spd12 = d12["readings"]["vehicle_speed"]
     assert spd12["execution_state"] == "UNKNOWN" and spd12["process_left_running"] is True, spd12
     # The UNKNOWN channel is the last job sent: no later channel is read.
-    assert [c["params"].get("sgbd") for c in calls[calls_before12:]] == ["g_motor", "g_dsc"]
+    sport_items = ui_mod.UI_GAUGE_PRESETS["cockpit_sport_gauges"]["items"]
+    expected_jobs = [("ediabas_job", it["sgbd"], it["job"], it["args"]) for it in sport_items[:2]]
+    assert [it["label"] for it in sport_items[:2]] == ["rpm", "vehicle_speed"]
+
+    def _jobs(since: int) -> list[tuple[str, str, str, str]]:
+        return [(c["cmd"], c["params"].get("sgbd"), c["params"].get("job"), c["params"].get("args")) for c in calls[since:]]
+
+    assert _jobs(calls_before12) == expected_jobs
     latch = arb.get_unresolved_operation()
     assert latch and latch.get("active") is True and latch["vin"] == "WBA00000000000000", latch
     # The fake worker leaves no process behind: the latch is cleared without asking the OS.
@@ -10465,7 +10471,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     holder[-1].mode = "clear_then_unresolved"
     calls_before13 = len(calls)
     r13 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
-    assert [c["params"].get("sgbd") for c in calls[calls_before13:]] == ["g_motor", "g_dsc"]
+    assert _jobs(calls_before13) == expected_jobs
     assert r13.status_code == 503, r13.text
     d13 = r13.json()
     assert d13["bus_latched_unresolved"] is True and d13["vehicle_context_changed"] is True, d13
@@ -10907,19 +10913,11 @@ def test_ui_live_context_tracker_behaviour() -> None:
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # still instance b at generation 1
         "r.push(liveContextBehind('a', 9), liveContextBehind('b', 0), liveContextBehind('b', 1), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # unchanged by the check
-        # Real instance ids carry the start time: an instance never seen before that started earlier than
-        # the current one is stale (and retired); one that started later is adopted.
-        "const OLD = '0000000000000001aaaaaaaa', CUR = '0000000000000002bbbbbbbb', NEWER = '0000000000000003cccccccc';\n"
-        "noteLiveContext(CUR, 5);\n"
-        "r.push(noteLiveContext(OLD, 9), state.liveCtxInstance, noteLiveContext(OLD, 9), noteLiveContext(CUR, 5));\n"
-        "r.push(noteLiveContext(NEWER, 0), state.liveCtxInstance, noteLiveContext(CUR, 6));\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1,
-        "stale", "0000000000000002bbbbbbbb", "stale", "same", "new", "0000000000000003cccccccc", "stale",
-    ]
+    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
 
 
 def test_ui_auto_follow_and_bootstrap_behaviour() -> None:

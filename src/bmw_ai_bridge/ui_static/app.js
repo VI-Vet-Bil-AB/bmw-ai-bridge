@@ -1429,7 +1429,7 @@
   // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
   // a generation, "first" for the first one seen, "stale" for an older generation of the same instance
   // or any generation of a retired instance, "new" for a newer generation or another instance
-  // that did not start earlier (adopted; the previous instance is retired), and "same" otherwise.
+  // (adopted; the previous instance is retired), and "same" otherwise.
   function noteLiveContext(instance, gen) {
     if (!Number.isInteger(gen)) return "unknown";
     const inst = typeof instance === "string" ? instance : "";
@@ -1440,15 +1440,6 @@
     }
     if (inst !== state.liveCtxInstance) {
       if (state.liveCtxRetired.has(inst)) return "stale";
-      // Instance ids start with 16 hex digits of the server start time: an instance that started before
-      // the current one is a late answer from an old server, never adopted.
-      const started = (s) => (/^[0-9a-f]{24}$/.test(s) ? s.slice(0, 16) : null);
-      const instStart = started(inst);
-      const curStart = started(state.liveCtxInstance);
-      if (instStart !== null && curStart !== null && instStart < curStart) {
-        state.liveCtxRetired.add(inst);
-        return "stale";
-      }
       state.liveCtxRetired.add(state.liveCtxInstance);
       state.liveCtxGen = gen;
       state.liveCtxInstance = inst;
