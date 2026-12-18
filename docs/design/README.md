@@ -6,7 +6,37 @@ Design work for the Zero-Write cockpit (`src/bmw_ai_bridge/ui_static/`).
 
 The colour values come from the design brief's `DESIGN.md` (kept with the design package, not in this repo). Inside this repo, [`themes/tokens.css`](themes/tokens.css) is the authoritative copy of those values.
 
-Visual mockups of all themes, the Appearance panel and the DTC analysis view: Claude canvas "Zero-Write cockpit", page **themes** (link in the PR description).
+Mockups of the proposed redesign are in [Mockups](#mockups) below. Screenshots of the cockpit as it is built today are in [`docs/screenshots/`](../screenshots/) and the main README.
+
+## Mockups
+
+**Proposals, not built.** These are design mockups for the redesign (ROADMAP R-9), made with synthetic data only (`TESTVIN0000000001`, `DEMO01`, `169.254.x.x`). Plate, work order, the session timeline and DTC confidence are placeholders: the backend does not provide them today (see [Workshop fields](#workshop-fields-vvb-variant)). The running cockpit does not look like this yet.
+
+| Mockup | Shows |
+|---|---|
+| [`vvb-workshop.png`](mockups/vvb-workshop.png) | VVB Workshop theme, Swedish, annunciator safety strip, workshop fields and session timeline |
+| [`neutral-base.png`](mockups/neutral-base.png) | Unbranded neutral base, English |
+| [`daylight.png`](mockups/daylight.png) | Daylight theme for bright workshops |
+| [`pit-wall.png`](mockups/pit-wall.png) | Pit wall theme with the large safety strip, for a wall screen read from 2 m |
+| [`appearance-panel.png`](mockups/appearance-panel.png) | Full Appearance panel with layout, density, fonts, accent and contrast checks |
+| [`dtc-analysis.png`](mockups/dtc-analysis.png) | DTC analysis view with ranked causes labelled as an AI assessment |
+
+![Mockup: VVB Workshop theme (proposal, not built)](mockups/vvb-workshop.png)
+
+<details>
+<summary><strong>More mockups</strong></summary>
+
+![Mockup: neutral base (proposal, not built)](mockups/neutral-base.png)
+
+![Mockup: Daylight (proposal, not built)](mockups/daylight.png)
+
+![Mockup: Pit wall (proposal, not built)](mockups/pit-wall.png)
+
+![Mockup: Appearance panel (proposal, not built)](mockups/appearance-panel.png)
+
+![Mockup: DTC analysis (proposal, not built)](mockups/dtc-analysis.png)
+
+</details>
 
 ## Principles
 
