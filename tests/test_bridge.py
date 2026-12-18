@@ -10393,6 +10393,32 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r10.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
     assert not {"scalars", "readings"} & set(r10.json())
     assert arb.status()["vehicle_context_generation"] > captured["gen"]
+    # The same when the context moves on while the final shield is read, after the record.
+    recorded: dict[str, bool] = {}
+    real_shield = ui_mod.check_ai_priority_shield
+
+    def _record_flag(**kw):
+        res = real_record(**kw)
+        if "rpm" in kw and res is not None:
+            recorded["done"] = True
+        return res
+
+    def _shield_then_clear(*a, **kw):
+        res = real_shield(*a, **kw)
+        if recorded.pop("done", False):
+            arb.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_flag)
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", _shield_then_clear)
+    gen_before11 = arb.status()["vehicle_context_generation"]
+    r11 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", real_shield)
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    assert r11.status_code == 409, r11.text
+    assert r11.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
+    assert not {"scalars", "readings"} & set(r11.json())
+    assert arb.status()["vehicle_context_generation"] > gen_before11
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
     assert st4["ui_instance"] == inst

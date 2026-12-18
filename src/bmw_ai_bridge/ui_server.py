@@ -1490,8 +1490,10 @@ def create_ui_app(
                     if recorded_gen is None:
                         return 409, _vehicle_changed_payload()
                     expect_gen = recorded_gen
-                # Checked once more before answering: a context that moved on after the record makes this
-                # sample belong to a previous context, so it is not returned as current.
+                # The shield is read first and the generation is checked after it, so a context that moved
+                # on after the record (also while the shield was read) makes this sample belong to a
+                # previous context, and it is not returned as current.
+                final_shield = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external())
                 if eff_arbiter.vehicle_context_generation() != expect_gen:
                     return 409, _vehicle_changed_payload()
                 return 200, {
@@ -1510,7 +1512,7 @@ def create_ui_app(
                     "enet_ip": eff_enet_ip,
                     "scalars": scalars,
                     "readings": readings,
-                    "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                    "shield": final_shield,
                 }
             except BusConflictError as bce:
                 return 409, {
