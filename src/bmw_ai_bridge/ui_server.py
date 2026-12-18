@@ -1308,11 +1308,11 @@ def create_ui_app(
                             return 409, {
                                 "ok": False,
                                 "error_code": "ERR_VEHICLE_MISMATCH",
-                                "error": "Pojazd wykryty po ENET nie odpowiada VIN bieżącej sesji — podaj konkretne IP pojazdu.",
+                                "error": "Pojazd wykryty po ENET nie odpowiada VIN bieżącej sesji. Sprawdź, który pojazd jest podłączony.",
                                 "error_i18n": {
-                                    "pl": "Pojazd wykryty po ENET nie odpowiada VIN bieżącej sesji — podaj konkretne IP pojazdu.",
-                                    "en": "The vehicle found over ENET does not match the session VIN. Enter the vehicle's IP address.",
-                                    "sv": "Bilen som hittades via ENET matchar inte sessionens VIN. Ange bilens IP-adress.",
+                                    "pl": "Pojazd wykryty po ENET nie odpowiada VIN bieżącej sesji. Sprawdź, który pojazd jest podłączony.",
+                                    "en": "The vehicle found over ENET does not match the session VIN. Check which vehicle is connected.",
+                                    "sv": "Bilen som hittades via ENET matchar inte sessionens VIN. Kontrollera vilken bil som är ansluten.",
                                 },
                                 "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
                             }

@@ -10040,6 +10040,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
             p = dict(params or {})
             calls.append({"cmd": cmd, "params": p})
             if cmd == "enet_discover":
+                if self.mode == "no_vin":
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.12", "vin": "", "protocol": "HSFZ"}]}
                 if self.mode == "second_car":
                     return {"ok": True, "vehicles": [{"ip": "169.254.3.11", "vin": "WBA00000000000000", "protocol": "HSFZ"}]}
                 return {
@@ -10108,6 +10110,13 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
     assert r_mis.status_code == 409 and r_mis.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_mis.text
     assert set(r_mis.json()["error_i18n"]) == {"pl", "en", "sv"}
+    assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
+    assert arb.last_vehicle().get("vin") == "WBA00000000000000"
+    assert not arb.last_vehicle().get("target_ip")
+    # A responder whose VIN cannot be read is refused the same way.
+    holder[0].mode = "no_vin"
+    r_unk = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_unk.status_code == 409 and r_unk.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_unk.text
     assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
     assert arb.last_vehicle().get("vin") == "WBA00000000000000"
     assert not arb.last_vehicle().get("target_ip")
