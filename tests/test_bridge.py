@@ -10790,6 +10790,10 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # Idle gauges never show readings stored before a bus latch.
     latched = 'const latched = Boolean(state.liveLatch) || shState === "UNRESOLVED_LATCH" || Boolean(arb.unresolved_operation?.active);'
     assert latched in snapshot and "const idle = latched ? {} : vctx;" in snapshot
+    # The idle guard itself does not depend on the latch, so a latch always reaches the clearing calls.
+    guard = "if (!state.demoTimer && !state.pollingActive) {"
+    assert snapshot.count(guard) == 1
+    assert re.sub(r"\s+", " ", snapshot[snapshot.index(guard):snapshot.index(latched)]) == guard + " "
     idle_block = snapshot[snapshot.index(latched):snapshot.index("renderSafetyView(")]
     for gauge, field in (("inst-volt", "voltage_v"), ("inst-rpm", "rpm"), ("inst-speed", "vehicle_speed_kmh")):
         assert f'updateInstrument("{gauge}", idle.{field} ?? null' in idle_block
