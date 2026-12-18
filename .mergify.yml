@@ -17,8 +17,14 @@ merge_protections:
   - name: human approval
     # GitHub's own review rule passed on #28 with only a bot approval
     # (copilot-pull-request-reviewer), so it is not enough on its own.
-    # Add a login here before that person's approval can merge anything.
-    description: Fails until a named human reviewer has approved the current head.
+    # To let a new reviewer merge, add the login here AND on every line of
+    # .github/CODEOWNERS; the ruleset's code-owner rule needs both, and GitHub
+    # only recognizes code owners with write access to the repository.
+    # approved-reviews-by does not compare commit SHAs: this relies on the main
+    # ruleset dismissing stale reviews and requiring approval of the last
+    # reviewable push. A push that changes no diff (an empty commit) keeps an
+    # existing approval.
+    description: Fails until a listed human reviewer has an active approving review.
     if:
       - base = main
     success_conditions:
