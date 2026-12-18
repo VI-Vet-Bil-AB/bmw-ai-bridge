@@ -10042,6 +10042,11 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
             p = dict(params or {})
             calls.append({"cmd": cmd, "params": p})
             if cmd == "enet_discover":
+                if self.mode == "clear_in_discover":
+                    # A vehicle_connect clears the context while discovery is in flight.
+                    self.mode = "ok"
+                    arb.clear_vehicle_context()
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.11", "vin": "WBA00000000000000", "protocol": "HSFZ"}]}
                 if self.mode == "no_vin":
                     return {"ok": True, "vehicles": [{"ip": "169.254.3.12", "vin": "", "protocol": "HSFZ"}]}
                 if self.mode == "second_car":
@@ -10054,6 +10059,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
                 # Another vehicle is selected while this poll is still reading.
                 self.mode = "ok"
                 arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.3.13")
+            if self.mode == "retarget_mid_read":
+                # Same VIN, new target (for example another ENET address) while this poll is still reading.
+                self.mode = "ok"
+                arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.14")
             if self.mode == "clear_mid_read":
                 # A new vehicle_connect clears the context while this poll is still reading.
                 self.mode = "ok"
@@ -10157,6 +10166,14 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r_cleared = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert r_cleared.status_code == 409 and r_cleared.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_cleared.text
     assert arb.last_vehicle() == {}
+    # A target-only change (same VIN) during the read also refuses the old sample.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[0].mode = "retarget_mid_read"
+    r_retarget = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_retarget.status_code == 409 and r_retarget.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_retarget.text
+    v_rt = arb.last_vehicle()
+    assert v_rt.get("vin") == "WBA00000000000000" and v_rt.get("target_ip") == "169.254.3.14"
+    assert all(v_rt.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
@@ -10185,6 +10202,19 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r6.json()["enet_ip"] == "169.254.3.11"
     r6_jobs = [c for c in calls[calls_before_r6:] if c["cmd"] != "enet_discover"]
     assert r6_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in r6_jobs)
+
+    # 6. A context cleared while discovery is in flight refuses the poll and leaves nothing cached:
+    # the next poll discovers again and reads the responder it finds then.
+    client3 = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
+    arb.record_vehicle_context(reset_if_vin_missing=True)
+    _FakeOwnedClient.default_mode = "clear_in_discover"
+    r7 = client3.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r7.status_code == 409 and r7.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r7.text
+    assert arb.last_vehicle() == {}
+    disc_before7 = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    r8 = client3.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before7 + 1
+    assert r8.status_code == 200 and r8.json()["enet_ip"] == "169.254.3.10", r8.text
 
 
 
@@ -10369,7 +10399,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert "opt.textContent = presetOptionLabel(opt.value, v);" in lang
     # No rebuild of the select and no change of the selected preset on a language switch.
     assert "loadTelemetryPresets(" not in lang
-    assert not re.search(r"gauge-preset[^;]*\.(innerHTML|value|selectedIndex)\s*=", lang)
+    assert not re.search(r"gauge-preset[^;]*\.(innerHTML|value|selectedIndex)\s*=(?!=)", lang)
     label = js_function("presetOptionLabel")
     assert "v.name_i18n?.[state.lang] || v.name" in label
 

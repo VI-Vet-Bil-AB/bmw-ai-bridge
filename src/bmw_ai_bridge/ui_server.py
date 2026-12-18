@@ -666,7 +666,7 @@ def create_ui_app(
     _ista_net_holder: dict[str, IstaDotNetClient | None] = {"client": ista_net}
     _owns_ista_net = ista_net is None
     _ui_enet_cache_lock = threading.Lock()
-    _ui_enet_cache: dict[str, Any] = {"ip": "", "vin": "", "ts": 0.0}
+    _ui_enet_cache: dict[str, Any] = {"ip": "", "vin": "", "ts": 0.0, "gen": None}
     _shutdown_flag = threading.Event()
     _shutdown_holder: dict[str, Any] = {"ev": None, "loop": None}
 
@@ -1281,8 +1281,11 @@ def create_ui_app(
                         cached_vin = str(_ui_enet_cache["vin"] or "").upper()
                         # A cached target is reused only for the same vehicle: after a VIN change the
                         # old car's IP must not be read and shown as the new car.
+                        # It is also tied to the vehicle context generation it was recorded under, so a
+                        # cleared or changed context discovers again.
                         same_vehicle = not eff_vin_hint or cached_vin == eff_vin_hint
-                        if _ui_enet_cache["ip"] and same_vehicle and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
+                        same_ctx = _ui_enet_cache.get("gen") == expect_gen
+                        if _ui_enet_cache["ip"] and same_vehicle and same_ctx and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
                             eff_enet_ip = str(_ui_enet_cache["ip"])
                             if not eff_vin_hint and cached_vin:
                                 eff_vin_hint = cached_vin
@@ -1337,22 +1340,21 @@ def create_ui_app(
                         eff_enet_ip = cand_ip
                         if not eff_vin_hint and cand_vin:
                             eff_vin_hint = cand_vin
+                        # Record first; the target is cached only once the context accepted it.
+                        new_gen = eff_arbiter.record_vehicle_context(
+                            interface=interface,
+                            target_ip=cand_ip,
+                            vin=cand_vin,
+                            expect_generation=expect_gen,
+                        )
+                        if new_gen is None:
+                            return 409, _vehicle_changed_payload()
+                        expect_gen = new_gen
                         with _ui_enet_cache_lock:
                             _ui_enet_cache["ip"] = cand_ip
                             _ui_enet_cache["vin"] = cand_vin
                             _ui_enet_cache["ts"] = time.monotonic()
-                        try:
-                            new_gen = eff_arbiter.record_vehicle_context(
-                                interface=interface,
-                                target_ip=cand_ip,
-                                vin=cand_vin,
-                                expect_generation=expect_gen,
-                            )
-                        except Exception:
-                            new_gen = expect_gen  # nothing was recorded; the context is unchanged by this poll
-                        if new_gen is None:
-                            return 409, _vehicle_changed_payload()
-                        expect_gen = new_gen
+                            _ui_enet_cache["gen"] = new_gen
                 readings: dict[str, Any] = {}
                 scalars: dict[str, Any] = {}
                 skipped_channels: list[str] = []
@@ -1448,22 +1450,18 @@ def create_ui_app(
                     # The vehicle context may have changed or been cleared while this poll was reading (an
                     # aborted fetch does not stop the read here). The sample is recorded only if the context
                     # is still at the generation this poll started from, checked under the arbiter lock.
-                    recorded_gen: int | None = None
-                    try:
-                        rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
-                        ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None
-                        spd_sc = scalars.get("vehicle_speed") if isinstance(scalars.get("vehicle_speed"), dict) else None
-                        recorded_gen = eff_arbiter.record_vehicle_context(
-                            expect_generation=expect_gen,
-                            interface=interface,
-                            target_ip=eff_enet_ip,
-                            vin=eff_vin_hint,
-                            rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
-                            vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
-                            voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
-                        )
-                    except Exception:
-                        recorded_gen = -1  # recording failed for another reason; keep the readings as before
+                    rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
+                    ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None
+                    spd_sc = scalars.get("vehicle_speed") if isinstance(scalars.get("vehicle_speed"), dict) else None
+                    recorded_gen = eff_arbiter.record_vehicle_context(
+                        expect_generation=expect_gen,
+                        interface=interface,
+                        target_ip=eff_enet_ip,
+                        vin=eff_vin_hint,
+                        rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
+                        vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
+                        voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
+                    )
                     if recorded_gen is None:
                         return 409, _vehicle_changed_payload()
                 return 200, {

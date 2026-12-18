@@ -2045,90 +2045,98 @@ class VehicleBusArbiter:
                 or (bool(new_if_fam) and bool(prev_if_fam) and new_if_fam != prev_if_fam and (not clean_vin or clean_vin != prev_vin))
                 or (reset_if_vin_missing and not clean_vin)
             )
-            if vehicle_changed:
-                self._last_vehicle.clear()
-            identity_before = (str(self._last_vehicle.get("vin") or ""), str(self._last_vehicle.get("target_ip") or ""))
+            # The generation advances with any identity change (VIN, target, transport family), also
+            # when the update stops part-way through, so a caller holding the old generation is refused.
+            identity_before = (prev_vin, prev_ip, prev_if_fam)
+            try:
+                if vehicle_changed:
+                    self._last_vehicle.clear()
 
-            def _valid_finite_num(val: float | None) -> float | None:
-                if val is None or isinstance(val, bool):
-                    return None
-                try:
-                    fv = float(val)
-                except (TypeError, ValueError):
-                    return None
-                return fv if math.isfinite(fv) else None
+                def _valid_finite_num(val: float | None) -> float | None:
+                    if val is None or isinstance(val, bool):
+                        return None
+                    try:
+                        fv = float(val)
+                    except (TypeError, ValueError):
+                        return None
+                    return fv if math.isfinite(fv) else None
 
-            eff_v = _valid_finite_num(voltage_v)
-            eff_rpm = _valid_finite_num(rpm)
-            eff_spd = _valid_finite_num(vehicle_speed_kmh)
+                eff_v = _valid_finite_num(voltage_v)
+                eff_rpm = _valid_finite_num(rpm)
+                eff_spd = _valid_finite_num(vehicle_speed_kmh)
 
-            if clean_vin:
-                self._last_vehicle["vin"] = clean_vin
-            if interface:
-                self._last_vehicle["interface"] = interface
-            if new_ip:
-                self._last_vehicle["target_ip"] = new_ip
-            elif new_if_fam and prev_if_fam and new_if_fam != prev_if_fam:
-                # Interface family switched on the same VIN without a new target_ip (e.g. ENET -> DCAN or DCAN -> ENET autodetect):
-                # clear the stale previous-interface target_ip so it cannot trigger false ip_mismatch write blocks.
-                self._last_vehicle.pop("target_ip", None)
-            if series:
-                self._last_vehicle["series"] = series.strip().upper()
-            if mainseries:
-                self._last_vehicle["mainseries"] = mainseries.strip().upper()
-            if architecture:
-                self._last_vehicle["architecture"] = architecture.strip().upper()
-            if drivetrain:
-                self._last_vehicle["drivetrain"] = drivetrain.strip().lower()
-            if gateway_prg:
-                self._last_vehicle["gateway_prg"] = gateway_prg.strip().lower()
-            if discovered_ecus is not None:
-                self._last_vehicle["discovered_ecus"] = dict(discovered_ecus)
-            if has_egs is not None:
-                self._last_vehicle["has_egs"] = bool(has_egs)
-            def _eff_mono(measured: float | None) -> float:
-                m = _valid_finite_num(measured)
-                return min(m, now_mono) if (m is not None and m >= 0.0) else now_mono
+                if clean_vin:
+                    self._last_vehicle["vin"] = clean_vin
+                if interface:
+                    self._last_vehicle["interface"] = interface
+                if new_ip:
+                    self._last_vehicle["target_ip"] = new_ip
+                elif new_if_fam and prev_if_fam and new_if_fam != prev_if_fam:
+                    # Interface family switched on the same VIN without a new target_ip (e.g. ENET -> DCAN or DCAN -> ENET autodetect):
+                    # clear the stale previous-interface target_ip so it cannot trigger false ip_mismatch write blocks.
+                    self._last_vehicle.pop("target_ip", None)
+                if series:
+                    self._last_vehicle["series"] = series.strip().upper()
+                if mainseries:
+                    self._last_vehicle["mainseries"] = mainseries.strip().upper()
+                if architecture:
+                    self._last_vehicle["architecture"] = architecture.strip().upper()
+                if drivetrain:
+                    self._last_vehicle["drivetrain"] = drivetrain.strip().lower()
+                if gateway_prg:
+                    self._last_vehicle["gateway_prg"] = gateway_prg.strip().lower()
+                if discovered_ecus is not None:
+                    self._last_vehicle["discovered_ecus"] = dict(discovered_ecus)
+                if has_egs is not None:
+                    self._last_vehicle["has_egs"] = bool(has_egs)
+                def _eff_mono(measured: float | None) -> float:
+                    m = _valid_finite_num(measured)
+                    return min(m, now_mono) if (m is not None and m >= 0.0) else now_mono
 
-            eff_clear_v = clear_missing_telemetry if clear_missing_voltage is None else bool(clear_missing_voltage)
-            eff_clear_rpm = clear_missing_telemetry if clear_missing_rpm is None else bool(clear_missing_rpm)
-            if eff_v is not None:
-                self._last_vehicle["voltage_v"] = eff_v
-                self._last_vehicle["voltage_updated_mono"] = _eff_mono(voltage_measured_mono)
-                self._last_vehicle["voltage_source"] = (telemetry_source or "unknown").strip().lower()
-            elif eff_clear_v:
-                self._last_vehicle.pop("voltage_v", None)
-                self._last_vehicle.pop("voltage_updated_mono", None)
-                self._last_vehicle.pop("voltage_source", None)
-            if eff_rpm is not None:
-                self._last_vehicle["rpm"] = eff_rpm
-                self._last_vehicle["rpm_updated_mono"] = _eff_mono(rpm_measured_mono)
-                self._last_vehicle["rpm_source"] = (telemetry_source or "unknown").strip().lower()
-            elif eff_clear_rpm:
-                self._last_vehicle.pop("rpm", None)
-                self._last_vehicle.pop("rpm_updated_mono", None)
-                self._last_vehicle.pop("rpm_source", None)
-            if eff_spd is not None:
-                self._last_vehicle["vehicle_speed_kmh"] = eff_spd
-                self._last_vehicle["speed_updated_mono"] = _eff_mono(speed_measured_mono)
-                self._last_vehicle["speed_source"] = (telemetry_source or "unknown").strip().lower()
-            elif clear_missing_telemetry:
-                self._last_vehicle.pop("vehicle_speed_kmh", None)
-                self._last_vehicle.pop("speed_updated_mono", None)
-                self._last_vehicle.pop("speed_source", None)
-            if gear_position:
-                self._last_vehicle["gear_position"] = gear_position.strip().upper()
-                self._last_vehicle["gear_updated_mono"] = _eff_mono(gear_measured_mono)
-                self._last_vehicle["gear_source"] = (telemetry_source or "unknown").strip().lower()
-            elif clear_missing_telemetry:
-                self._last_vehicle.pop("gear_position", None)
-                self._last_vehicle.pop("gear_updated_mono", None)
-                self._last_vehicle.pop("gear_source", None)
-            self._last_vehicle["updated_mono"] = now_mono
-            self._last_vehicle["updated_at"] = now_wall
-            identity_after = (str(self._last_vehicle.get("vin") or ""), str(self._last_vehicle.get("target_ip") or ""))
-            if vehicle_changed or identity_after != identity_before:
-                self._vehicle_ctx_gen += 1
+                eff_clear_v = clear_missing_telemetry if clear_missing_voltage is None else bool(clear_missing_voltage)
+                eff_clear_rpm = clear_missing_telemetry if clear_missing_rpm is None else bool(clear_missing_rpm)
+                if eff_v is not None:
+                    self._last_vehicle["voltage_v"] = eff_v
+                    self._last_vehicle["voltage_updated_mono"] = _eff_mono(voltage_measured_mono)
+                    self._last_vehicle["voltage_source"] = (telemetry_source or "unknown").strip().lower()
+                elif eff_clear_v:
+                    self._last_vehicle.pop("voltage_v", None)
+                    self._last_vehicle.pop("voltage_updated_mono", None)
+                    self._last_vehicle.pop("voltage_source", None)
+                if eff_rpm is not None:
+                    self._last_vehicle["rpm"] = eff_rpm
+                    self._last_vehicle["rpm_updated_mono"] = _eff_mono(rpm_measured_mono)
+                    self._last_vehicle["rpm_source"] = (telemetry_source or "unknown").strip().lower()
+                elif eff_clear_rpm:
+                    self._last_vehicle.pop("rpm", None)
+                    self._last_vehicle.pop("rpm_updated_mono", None)
+                    self._last_vehicle.pop("rpm_source", None)
+                if eff_spd is not None:
+                    self._last_vehicle["vehicle_speed_kmh"] = eff_spd
+                    self._last_vehicle["speed_updated_mono"] = _eff_mono(speed_measured_mono)
+                    self._last_vehicle["speed_source"] = (telemetry_source or "unknown").strip().lower()
+                elif clear_missing_telemetry:
+                    self._last_vehicle.pop("vehicle_speed_kmh", None)
+                    self._last_vehicle.pop("speed_updated_mono", None)
+                    self._last_vehicle.pop("speed_source", None)
+                if gear_position:
+                    self._last_vehicle["gear_position"] = gear_position.strip().upper()
+                    self._last_vehicle["gear_updated_mono"] = _eff_mono(gear_measured_mono)
+                    self._last_vehicle["gear_source"] = (telemetry_source or "unknown").strip().lower()
+                elif clear_missing_telemetry:
+                    self._last_vehicle.pop("gear_position", None)
+                    self._last_vehicle.pop("gear_updated_mono", None)
+                    self._last_vehicle.pop("gear_source", None)
+                self._last_vehicle["updated_mono"] = now_mono
+                self._last_vehicle["updated_at"] = now_wall
+            finally:
+                identity_after = (
+                    str(self._last_vehicle.get("vin") or "").upper(),
+                    str(self._last_vehicle.get("target_ip") or "").strip(),
+                    _iface_family(str(self._last_vehicle.get("interface") or "")),
+                )
+                if vehicle_changed or identity_after != identity_before:
+                    self._vehicle_ctx_gen += 1
             return self._vehicle_ctx_gen
 
     def get_fresh_context(
