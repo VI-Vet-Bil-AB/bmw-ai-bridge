@@ -2051,11 +2051,10 @@ class VehicleBusArbiter:
             try:
                 if vehicle_changed:
                     self._last_vehicle.clear()
-                elif (new_ip and prev_ip and new_ip != prev_ip) or (
-                    new_if_fam and prev_if_fam and new_if_fam != prev_if_fam
-                ):
-                    # Same VIN on another target or transport: readings from the previous connection are not
-                    # carried over, so a value this update does not supply is unknown, never the old one.
+                elif (new_ip and new_ip != prev_ip) or (new_if_fam and new_if_fam != prev_if_fam):
+                    # Same VIN on another (or a newly discovered) target or transport: readings from the previous
+                    # connection are not carried over, so a value this update does not supply is unknown, never the
+                    # old one. An omitted target_ip or interface keeps the current one and is not a change.
                     for key in (
                         "voltage_v", "voltage_updated_mono", "voltage_source",
                         "rpm", "rpm_updated_mono", "rpm_source",

@@ -10326,6 +10326,14 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", voltage_v=12.6)
     arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
     assert arb.last_vehicle().get("voltage_v") == 12.6
+    # A newly discovered target (none before) is a new connection too.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", target_ip="169.254.4.12")
+    assert arb.last_vehicle().get("voltage_v") is None
+    # An omitted target or interface keeps the current connection and its readings.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", target_ip="169.254.4.12", voltage_v=12.4)
+    arb.record_vehicle_context(vin="WBA00000000000000")
+    assert arb.last_vehicle().get("voltage_v") == 12.4
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.12"
 
     # An update that changes the VIN and then raises still invalidates the saved generation.
     gen_before = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
