@@ -10991,12 +10991,12 @@ def test_ui_instance_confirmation_behaviour() -> None:
     def fn(name: str) -> str:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
-    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    lastSeen: null,") + len("    lastSeen: null,")]
+    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    liveCtxSeenDuring: null,") + len("    liveCtxSeenDuring: null,")]
     prod = ["classifySnapshot", "noteLiveContext", "liveContextBehind", "maskLiveGauges", "scheduleConfirmRetry",
             "requestInstanceConfirm", "onSseState", "autoFollowFor", "dispatchAutoFollow", "noteSeenInstance"]
-    # pollLiveOnce up to the point where a sample is drawn (the rest is replaced by a marker).
+    # pollLiveOnce up to the point where an accepted sample is drawn (the drawing is replaced by a marker).
     poll = "async " + fn("pollLiveOnce")
-    cut = poll.index("      const respCtx = noteLiveContext(")
+    cut = poll.index('      if (data.error_code === "ERR_AI_PRIORITY_YIELD") {')
     poll = poll[:cut] + "      drawn.push(data.tag);\n    } finally { state.pollingInFlight = false; }\n  }"
     script = (
         "const state = {\n" + init + "\n sseLost: false, latest: null, demoTimer: null, liveLatch: null, pollingActive: true,"
@@ -11007,7 +11007,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "function fetchJson(url, opts) { if (url === '/api/live/sample') return new Promise((res) => samples.push(res));"
         " if (url !== '/api/state') throw new Error(url); return new Promise((res) => reqs.push({ opts, res })); }\n"
         "const latches = []; function showLiveLatch(d) { latches.push(d.tag); }\n"
-        "function showPollingPause() { throw new Error('pause'); }\n"
+        "const pauses = []; function showPollingPause(sh) { pauses.push(sh); }\n"
         "let tid = 0; const timers = new Map();\n"
         "function setTimeout(f, ms) { tid += 1; timers.set(tid, { f, ms }); return tid; }\n"
         "function clearTimeout(id) { timers.delete(id); }\n"
@@ -11036,7 +11036,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         # Two samples are requested before the confirmation and answered after it.
         "  const p1 = pollLiveOnce(1); await tick(); state.pollingInFlight = false; const p2 = pollLiveOnce(1); await tick();\n"
         "  r.pendingAf = [rendered.length, state.autoFollowSuppressedTs === -Infinity, reqs.length];\n"
-        # The answer confirms b; its body is never shown; the old cache is dropped.
+        # The answer confirms b without rendering its body; the old cache stays masked until fresh SSE.
         "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"
         "  samples[0]({ ok: true, ui_instance: 'b', vehicle_context_generation: 0, tag: 'pre' });\n"
         "  samples[1]({ ok: false, ui_instance: 'b', bus_latched_unresolved: true, tag: 'pre-latch' });\n"
@@ -11070,12 +11070,22 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  onSseState(snap('f', 3, 'f3', { ts: 60, type: 'health_report' }));\n"  # current, but the result was seen behind
         "  r.staleAfReplay = rendered.slice();\n"
         # A confirmation contradicted by a sample (not an event) from another instance is asked again.
-        "  noteSeenInstance('h'); noteLiveContext('h', 0);\n"
-        "  noteSeenInstance('i'); noteLiveContext('i', 0);\n"
+        # Order: an event from h starts a confirmation, a poll reaches i, then a buffered event from h.
+        "  const ps = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('h', 0, 'h0'));\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'i', vehicle_context_generation: 0, tag: 'from-i' });\n await ps;\n"
+        "  onSseState(snap('h', 0, 'h0-buffered'));\n"
         "  reqs[5].res(snap('h', 0, 'get-h'));\n await tick();\n"
-        "  r.sampleContradicted = [state.liveCtxInstance, state.liveCtxPending];\n"
-        "  fire(0);\n reqs[6].res(snap('i', 0, 'get-i'));\n await tick();\n"
-        "  onSseState(snap('i', 0, 'i0'));\n"
+        "  r.sampleContradicted = [state.liveCtxInstance, state.liveCtxPending, drawn.includes('from-i')];\n"
+        # While i is being confirmed a poll is dispatched; it returns after the confirmation with a newer
+        # generation from i (its own discovery): no reading, but the older context is retired.
+        "  fire(0);\n const pg = pollLiveOnce(1); await tick();\n"
+        "  reqs[6].res(snap('i', 0, 'get-i'));\n await tick();\n"
+        "  const resetsBefore = resets.length;\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'i', vehicle_context_generation: 1, tag: 'i-gen1' });\n await pg;\n"
+        "  r.genAdvance = [state.liveCtxGen, resets.length - resetsBefore, drawn.includes('i-gen1')];\n"
+        "  onSseState(snap('i', 0, 'i0-old'));\n"  # queued event of the retired generation: behind
+        "  onSseState(snap('i', 1, 'i0'));\n"
         # An incomplete answer is retried; with the stream down a confirmed restart is still adopted.
         "  onSseState(snap('g', 0, 'g0'));\n reqs[7].res({ ok: true, ui_instance: 'g' });\n await tick();\n"
         "  r.incomplete = [state.liveCtxInstance, state.liveCtxPending];\n"
@@ -11087,8 +11097,15 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  applyStateSnapshot(snap('g', 0, 'g0-cached'));\n"
         # The desk simulation keeps its instruments.
         "  const n = volt.length; state.demoTimer = 1; maskLiveGauges(); r.demo = volt.length - n;\n"
-        "  state.demoTimer = null; state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; maskLiveGauges();\n"
+        "  state.liveLatch = null; state.demoTimer = null; state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; maskLiveGauges();\n"
         "  r.demoStopped = [volt.length - n, grid.innerHTML];\n"
+        # A busy cached shield pauses polling, except while a confirmation waits for a fresh event.
+        "  state.sseLost = false; state.liveLatch = null; state.telemetryMode = 'live';\n"
+        "  state.liveCtxAwaitFresh = false; state.latest = { ok: true, shield: { live_polling_allowed: false } };\n"
+        "  const nS = samples.length; await pollLiveOnce(1);\n"
+        "  r.busy = [pauses.length, samples.length - nS];\n"
+        "  state.liveCtxAwaitFresh = true; pollLiveOnce(1); await tick();\n"
+        "  r.busyAwait = [pauses.length, samples.length - nS];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11113,12 +11130,16 @@ def test_ui_instance_confirmation_behaviour() -> None:
     # A result seen in a behind event raises the cutoff and is never rendered, also when replayed.
     assert r["staleAf"] == [[50], 60]
     assert r["staleAfReplay"] == [50]
-    assert r["sampleContradicted"] == ["f", True]
+    # A sample from i during h's confirmation contradicts it even after a later event from h.
+    assert r["sampleContradicted"] == ["f", True, False]
+    assert r["genAdvance"] == [1, 1, False]
     assert r["incomplete"] == ["i", True]
-    assert r["sseLostPlain"] == ["i", 0, True]
+    assert r["sseLostPlain"] == ["i", 1, True]
     assert r["sseLost"] == ["g", False, 9]
     assert r["demo"] == 0
     assert r["demoStopped"] == [0, "DEMO"]
+    assert r["busy"] == [1, 0]  # a busy cached shield pauses polling ...
+    assert r["busyAwait"] == [1, 1]  # ... but not the cache of a confirmation still waiting for a fresh event
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
     # and after a confirmation only a fresh event from the confirmed instance is shown as current.
     assert r["shown"] == [
@@ -11127,7 +11148,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["b0-again", "pending"], ["c0", "pending"], ["b0-again", "pending"],
         ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
         ["f2-old", "stale"], ["f3", "same"],
-        ["f3", "pending"], ["f3", "pending"], ["i0", "same"],
+        ["f3", "pending"], ["h0", "pending"], ["h0-buffered", "pending"], ["f3", "pending"], ["f3", "pending"],
+        ["i0-old", "stale"], ["i0", "same"],
         ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
     ]
 

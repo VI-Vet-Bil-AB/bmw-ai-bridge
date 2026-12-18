@@ -155,8 +155,7 @@
     liveCtxRetryTimer: null,
     liveCtxAwaitFresh: false,
     liveCtxEpoch: 0,
-    seenSeq: 0,
-    lastSeen: null,
+    liveCtxSeenDuring: null,
     lastLiveVinCtx: "",
     autoFollowGen: 0,
     esysFileGen: 0,
@@ -1534,7 +1533,9 @@
     maskLiveGauges();
     // Header, safety view and DME settings of the cached snapshot are shown as unknown too.
     if (state.latest) applyStateSnapshot(state.latest);
-    const seqAtDispatch = state.seenSeq;
+    // Every instance seen while the request is in flight, so a later event cannot hide an earlier one.
+    const seenDuring = new Set();
+    state.liveCtxSeenDuring = seenDuring;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 5000);
     fetchJson("/api/state", { signal: ac.signal }).then((snap) => {
@@ -1543,8 +1544,8 @@
       const inst = snap?.ui_instance;
       const gen = snap?.arbiter?.vehicle_context_generation;
       const valid = Boolean(snap && snap.ok && typeof inst === "string" && inst && Number.isInteger(gen));
-      const seen = state.lastSeen;
-      const contradicted = valid && seen && seen.seq > seqAtDispatch && seen.inst !== inst;
+      if (state.liveCtxSeenDuring === seenDuring) state.liveCtxSeenDuring = null;
+      const contradicted = valid && [...seenDuring].some((other) => other !== inst);
       if (!valid || contradicted) {
         if (state.liveCtxPending) scheduleConfirmRetry(valid ? 0 : 2000);
         return;
@@ -1557,11 +1558,10 @@
   }
 
   // Read-only check used while the SSE stream is down: is this context behind the one already shown?
-  // Records which server instance sent the latest event or sample (for contradicted confirmations).
+  // Records which server instances sent events or samples while a confirmation is in flight.
   function noteSeenInstance(instance) {
-    if (typeof instance !== "string" || !instance) return;
-    state.seenSeq += 1;
-    state.lastSeen = { seq: state.seenSeq, inst: instance };
+    if (typeof instance !== "string" || !instance || !state.liveCtxSeenDuring) return;
+    state.liveCtxSeenDuring.add(instance);
   }
 
   function liveContextBehind(instance, gen) {
@@ -1617,9 +1617,16 @@
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
       noteSeenInstance(data.ui_instance);
       // A sample requested before the latest confirmation may predate a latch or a restart: it is not
-      // shown. A latched bus still stops polling.
+      // shown. A latched bus still stops polling, and a newer generation from the confirmed instance
+      // (this poll's own discovery) still retires the older context and its history.
       if (dispatchEpoch !== state.liveCtxEpoch) {
         if (data.bus_latched_unresolved) showLiveLatch(data);
+        const g = data.vehicle_context_generation;
+        if (data.ui_instance === state.liveCtxInstance && Number.isInteger(g) && g > state.liveCtxGen
+            && noteLiveContext(data.ui_instance, g) === "new") {
+          resetTelemetryBuffer("live", true);
+          if (state.latest) applyStateSnapshot(state.latest);
+        }
         return;
       }
       // A sample read under an older vehicle context than the one already shown is discarded. A newer
