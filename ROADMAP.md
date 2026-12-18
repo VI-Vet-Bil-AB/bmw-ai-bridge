@@ -100,4 +100,4 @@ Last reviewed: 2026-12-18.
 | – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | #26 |
 | R-2 | SafetyGate limits, DME/DDE lock and other safety settings show `–` (limits with "not configured") when the server does not send them, never a default value or "unlocked" | #28 |
 | R-15 | Bus arbiter treats the klartext CLI, and klartext-mcp while connected to the car, as external bus holders | #27 |
-| R-16 | README (EN/PL/SV), cockpit screenshots and design mockups brought up to date | – |
+| R-16 | README (EN/PL/SV), cockpit screenshots and design mockups brought up to date | #31 |
