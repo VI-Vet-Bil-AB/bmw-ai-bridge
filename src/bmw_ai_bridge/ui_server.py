@@ -1439,12 +1439,18 @@ def create_ui_app(
                                 # generation was checked just before client.call. If the generation
                                 # changed meanwhile, the partial readings belong to the old context
                                 # and are not returned.
-                                ctx_changed = eff_arbiter.vehicle_context_generation() != expect_gen
+                                # The current generation (not expect_gen) and the instance let the cockpit
+                                # place this answer: a newer context resets its history, another server
+                                # starts a confirmation.
+                                gen_now_unres = eff_arbiter.vehicle_context_generation()
+                                ctx_changed = gen_now_unres != expect_gen
                                 return 503, {
                                     "ok": False,
                                     "error_code": "ERR_EXECUTION_STATE_UNKNOWN",
                                     "bus_latched_unresolved": True,
                                     "vehicle_context_changed": ctx_changed,
+                                    "ui_instance": ui_instance,
+                                    "vehicle_context_generation": gen_now_unres,
                                     "error": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
                                     "error_i18n": {
                                         "pl": "Nie potwierdzono zakończenia zadania EDIABAS; proces może nadal działać. Magistrala zablokowana dla bezpieczeństwa.",

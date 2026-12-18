@@ -10469,6 +10469,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r12.status_code == 503, r12.text
     d12 = r12.json()
     assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is False, d12
+    # The latch answer names its server and current context, so the cockpit can place it.
+    assert d12["ui_instance"] == inst and d12["vehicle_context_generation"] == arb.status()["vehicle_context_generation"], d12
     assert d12["scalars"]["rpm"]["value"] == 1515.0 and d12["readings"]["rpm"]["ok"] is True, d12
     # The failed channel keeps its diagnostic, so the operator sees why the bus latched.
     spd12 = d12["readings"]["vehicle_speed"]
@@ -10500,6 +10502,9 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     d13 = r13.json()
     assert d13["bus_latched_unresolved"] is True and d13["vehicle_context_changed"] is True, d13
     assert d13["readings"] == {} and d13["scalars"] == {}, d13
+    # The reported generation is the current one, not the one the poll started with.
+    assert d13["ui_instance"] == inst and d13["vehicle_context_generation"] == arb.status()["vehicle_context_generation"], d13
+    assert d13["vehicle_context_generation"] > d12["vehicle_context_generation"], d13
     latch = arb.get_unresolved_operation()
     assert latch and latch.get("active") is True and latch["operation"].startswith("ui_live_"), latch
     assert latch["vin"] == "WBA00000000000000" and arb.last_vehicle() == {}, latch
