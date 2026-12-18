@@ -10153,9 +10153,13 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert not arb.last_vehicle().get("vin") and not arb.last_vehicle().get("target_ip")
     holder[-1].mode = "second_car"
     disc_before = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    calls_before_r6 = len(calls)
     r6 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before + 1
-    assert r6.status_code == 200 and r6.json()["enet_ip"] == "169.254.3.11", r6.text
+    assert r6.status_code == 200 and r6.json()["ok"] is True, r6.text
+    assert r6.json()["enet_ip"] == "169.254.3.11"
+    r6_jobs = [c for c in calls[calls_before_r6:] if c["cmd"] != "enet_discover"]
+    assert r6_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in r6_jobs)
 
 
 
@@ -10398,7 +10402,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     failed = failed[:failed.index("return;")]
     assert "const ei = data.error_i18n;" in failed
     assert "Lspan(ei.pl, ei.en, ei.sv)" in failed
-    assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;' in failed
+    assert 'typeof t === "string" && t.trim()' in failed
+    assert re.search(r'\$\("#raw-readings-grid"\)\.innerHTML\s*=\s*`[^`]*\$\{errHtml\}', failed)
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
