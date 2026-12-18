@@ -10517,7 +10517,10 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     gen_empty = arb.vehicle_context_generation()
     gen_vin = arb.record_vehicle_context(vin="WBA00000000000000")
     assert isinstance(gen_vin, int) and gen_vin > gen_empty
+    before = arb.last_vehicle()
     assert arb.record_vehicle_context(vin="WBA00000000000000", rpm=0.0, expect_generation=gen_empty) is None
+    # The rejected reader left no telemetry (no false engine-off) on the newly identified vehicle.
+    assert arb.last_vehicle() == before and "rpm" not in before and arb.vehicle_context_generation() == gen_vin
 
     # Same VIN, no target on either side: only the transport family changes (ENET -> D-CAN).
     gen_enet = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
@@ -10783,7 +10786,12 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
     # generation. A snapshot for the same or an older context, or a language switch, never resets.
-    assert "const ctxChange = classifySnapshot(raw);" in snapshot
+    assert "const ctxChange = classifySnapshot(raw, fresh);" in snapshot
+    assert "applyStateSnapshot(parsed, true);" in js_function("onSseState")
+    poll_fn = js_function("pollLiveOnce")
+    assert "noteSeenInstance(data.ui_instance);" in poll_fn
+    assert "!state.liveCtxAwaitFresh && state.latest?.shield" in poll_fn
+    assert "ai_active: false, current_tool: \"\", pending_plan_hash_prefix: \"\"" in js_function("behindView")
     assert 'const behind = ctxChange === "stale" || ctxChange === "pending";' in snapshot
     assert "noteLiveContext(raw.ui_instance, rawGen)" in js_function("classifySnapshot")
     # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
@@ -10983,47 +10991,69 @@ def test_ui_instance_confirmation_behaviour() -> None:
     def fn(name: str) -> str:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
-    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    lastSse: null,") + len("    lastSse: null,")]
+    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    lastSeen: null,") + len("    lastSeen: null,")]
     prod = ["classifySnapshot", "noteLiveContext", "liveContextBehind", "maskLiveGauges", "scheduleConfirmRetry",
-            "requestInstanceConfirm", "onSseState", "autoFollowFor", "dispatchAutoFollow"]
+            "requestInstanceConfirm", "onSseState", "autoFollowFor", "dispatchAutoFollow", "noteSeenInstance"]
+    # pollLiveOnce up to the point where a sample is drawn (the rest is replaced by a marker).
+    poll = "async " + fn("pollLiveOnce")
+    cut = poll.index("      const respCtx = noteLiveContext(")
+    poll = poll[:cut] + "      drawn.push(data.tag);\n    } finally { state.pollingInFlight = false; }\n  }"
     script = (
         "const state = {\n" + init + "\n sseLost: false, latest: null, demoTimer: null, liveLatch: null, pollingActive: true,"
-        " telemetryMode: 'live', lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
+        " telemetryMode: 'live', lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity,"
+        " pollingGen: 1, pollingInFlight: false, pollingInFlightGen: 0, pollingAbort: null };\n"
         "const reqs = [];\n"
-        "function fetchJson(url, opts) { if (url !== '/api/state') throw new Error(url); return new Promise((res) => reqs.push({ opts, res })); }\n"
+        "const samples = [];\n"
+        "function fetchJson(url, opts) { if (url === '/api/live/sample') return new Promise((res) => samples.push(res));"
+        " if (url !== '/api/state') throw new Error(url); return new Promise((res) => reqs.push({ opts, res })); }\n"
+        "const latches = []; function showLiveLatch(d) { latches.push(d.tag); }\n"
+        "function showPollingPause() { throw new Error('pause'); }\n"
         "let tid = 0; const timers = new Map();\n"
         "function setTimeout(f, ms) { tid += 1; timers.set(tid, { f, ms }); return tid; }\n"
         "function clearTimeout(id) { timers.delete(id); }\n"
         "function fire(ms) { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.f(); } }\n"
-        "const grid = { innerHTML: 'sample' }; const $ = () => grid;\n"
+        "const grid = { innerHTML: 'sample' }; const preset = { value: 'p' };\n"
+        "const $ = (sel) => (sel === '#raw-readings-grid' ? grid : sel === '#gauge-preset' ? preset : null);\n"
         "const volt = []; function updateInstrument(id, v) { if (id === 'inst-volt') volt.push(v); }\n"
         "function liveWaitHtml() { return 'wait'; }\n function emptyTelemetryHtml() { return 'empty'; }\n"
-        "let resets = 0; function resetTelemetryBuffer() { resets++; }\n"
+        "const resets = []; function resetTelemetryBuffer(mode, force) { resets.push([mode, force]); }\n"
         "const rendered = []; const chk = { checked: true }; function renderAutoFollow(af) { rendered.push(af.ts); }\n"
         "const shown = [];\n"
         # Rendering reduced to what is shown: the classification, Auto-Follow and the cache rule.
-        "function applyStateSnapshot(raw) { const c = classifySnapshot(raw); shown.push([raw.tag, c]);"
+        "function applyStateSnapshot(raw, fresh) { const c = classifySnapshot(raw, fresh); shown.push([raw.tag, c]);"
         " autoFollowFor(c, raw.af); if (c !== 'stale' && c !== 'pending') state.latest = raw; }\n"
         "const snap = (inst, gen, tag, af) => ({ ok: true, ui_instance: inst, arbiter: { vehicle_context_generation: gen }, tag, af });\n"
         + "\n".join(fn(n).replace("$(\"#chk-autofollow\")", "chk") for n in prod) + "\n"
+        "const drawn = [];\n" + poll + "\n"
         "const tick = () => new Promise((res) => process.nextTick(res));\n"
         "(async () => {\n"
         "  const r = {};\n"
         "  onSseState(snap('a', 1, 'a1'));\n"
         # A sample from restarted server b arrives first: gauges and the cached safety view become unknown.
         "  r.sample = noteLiveContext('b', 0);\n"
-        "  r.mask = [volt.slice(-1)[0], grid.innerHTML, reqs.length];\n"
+        "  r.mask = [volt.length > 0 && volt[volt.length - 1] === null, grid.innerHTML, reqs.length];\n"
         "  onSseState(snap('b', 0, 'b0', { ts: 50, type: 'health_report' }));\n"  # pending: no second request
-        "  r.pendingAf = [rendered.length, state.autoFollowSuppressedTs, reqs.length];\n"
+        # Two samples are requested before the confirmation and answered after it.
+        "  const p1 = pollLiveOnce(1); await tick(); state.pollingInFlight = false; const p2 = pollLiveOnce(1); await tick();\n"
+        "  r.pendingAf = [rendered.length, state.autoFollowSuppressedTs === -Infinity, reqs.length];\n"
         # The answer confirms b; its body is never shown; the old cache is dropped.
         "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"
-        "  r.adopt = [state.liveCtxInstance, state.liveCtxPending, state.latest, resets];\n"
+        "  samples[0]({ ok: true, ui_instance: 'b', vehicle_context_generation: 0, tag: 'pre' });\n"
+        "  samples[1]({ ok: false, ui_instance: 'b', bus_latched_unresolved: true, tag: 'pre-latch' });\n"
+        "  await p1; await p2;\n r.preSamples = [drawn.slice(), latches.slice()];\n"
+        "  const p3 = pollLiveOnce(1); await tick();\n"
+        "  samples[2]({ ok: true, ui_instance: 'b', vehicle_context_generation: 0, tag: 'post' });\n await p3;\n"
+        "  r.postSample = drawn.slice();\n"
+        "  r.adopt = [state.liveCtxInstance, state.liveCtxPending, state.latest.tag, resets.slice(), state.liveCtxEpoch];\n"
+        # Until a fresh event from b arrives, a cached redraw (a language switch) stays unknown.
+        "  applyStateSnapshot(state.latest);\n"
         "  onSseState(snap('b', 0, 'b0-next', { ts: 50, type: 'health_report' }));\n"  # current: shown once
         "  onSseState(snap('b', 0, 'b0-again', { ts: 50, type: 'health_report' }));\n"
         "  r.af = rendered.slice();\n"
         # Timeout aborts; a failure schedules one retry, cancelled by an earlier successful attempt.
         "  onSseState(snap('c', 0, 'c0'));\n fire(5000);\n r.aborted = reqs[1].opts.signal.aborted;\n"
         "  reqs[1].res({ ok: false });\n await tick();\n"
+        "  r.retryAfterFail = [...timers.values()].filter((t) => t.ms === 2000).length;\n"
         "  noteLiveContext('c', 0);\n"  # a sample starts the next attempt before the retry fires
         "  r.retryQueued = [...timers.values()].filter((t) => t.ms === 2000).length;\n"  # the queued retry was cancelled
         "  reqs[2].res(snap('b', 0, 'get-b2'));\n await tick();\n"
@@ -11035,14 +11065,30 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  r.contradicted = [state.liveCtxInstance, state.liveCtxPending, grid.innerHTML];\n"
         "  fire(0);\n reqs[4].res(snap('f', 3, 'get-f'));\n await tick();\n"
         "  r.f = [state.liveCtxInstance, state.liveCtxGen];\n"
-        "  onSseState(snap('f', 2, 'f2-old'));\n"  # streamed before the answer's generation: behind
+        "  onSseState(snap('f', 2, 'f2-old', { ts: 60, type: 'health_report' }));\n"  # streamed before the answer's generation: behind
+        "  r.staleAf = [rendered.slice(), state.autoFollowSuppressedTs];\n"
+        "  onSseState(snap('f', 3, 'f3', { ts: 60, type: 'health_report' }));\n"  # current, but the result was seen behind
+        "  r.staleAfReplay = rendered.slice();\n"
+        # A confirmation contradicted by a sample (not an event) from another instance is asked again.
+        "  noteSeenInstance('h'); noteLiveContext('h', 0);\n"
+        "  noteSeenInstance('i'); noteLiveContext('i', 0);\n"
+        "  reqs[5].res(snap('h', 0, 'get-h'));\n await tick();\n"
+        "  r.sampleContradicted = [state.liveCtxInstance, state.liveCtxPending];\n"
+        "  fire(0);\n reqs[6].res(snap('i', 0, 'get-i'));\n await tick();\n"
+        "  onSseState(snap('i', 0, 'i0'));\n"
         # An incomplete answer is retried; with the stream down a confirmed restart is still adopted.
-        "  onSseState(snap('g', 0, 'g0'));\n reqs[5].res({ ok: true, ui_instance: 'g' });\n await tick();\n"
+        "  onSseState(snap('g', 0, 'g0'));\n reqs[7].res({ ok: true, ui_instance: 'g' });\n await tick();\n"
         "  r.incomplete = [state.liveCtxInstance, state.liveCtxPending];\n"
-        "  state.sseLost = true;\n fire(2000);\n reqs[6].res(snap('g', 0, 'get-g'));\n await tick();\n"
+        # With the stream down, a plain snapshot adopts nothing; a confirmed restart is still adopted.
+        "  state.sseLost = true;\n applyStateSnapshot(snap('g', 5, 'g5-plain'));\n"
+        "  r.sseLostPlain = [state.liveCtxInstance, state.liveCtxGen, state.liveCtxPending];\n"
+        "  fire(2000);\n reqs[8].res(snap('g', 0, 'get-g'));\n await tick();\n"
         "  r.sseLost = [state.liveCtxInstance, state.liveCtxPending, reqs.length];\n"
+        "  applyStateSnapshot(snap('g', 0, 'g0-cached'));\n"
         # The desk simulation keeps its instruments.
         "  const n = volt.length; state.demoTimer = 1; maskLiveGauges(); r.demo = volt.length - n;\n"
+        "  state.demoTimer = null; state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; maskLiveGauges();\n"
+        "  r.demoStopped = [volt.length - n, grid.innerHTML];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11050,26 +11096,39 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert out.returncode == 0, out.stderr
     r = json.loads(out.stdout)
     assert r["sample"] == "pending"
-    assert r["mask"] == [None, "wait", 1]
-    assert r["pendingAf"] == [0, None, 1]  # -Infinity serialises as null: the cutoff did not move
-    assert r["adopt"] == ["b", False, None, 1]
+    assert r["mask"] == [True, "wait", 1]  # KL30 explicitly cleared, raw readings waiting, one request
+    assert r["pendingAf"] == [0, True, 1]  # nothing rendered, the cutoff did not move
+    # Samples requested before the confirmation are not drawn after it; a latch still stops polling.
+    assert r["preSamples"] == [[], ["pre-latch"]]
+    assert r["postSample"] == ["post"]
+    # The answer confirms b; the cache is kept but shown as unknown until a fresh event from b.
+    assert r["adopt"] == ["b", False, "a1", [["live", True]], 1]
     assert r["af"] == [50]
     assert r["aborted"] is True
+    assert r["retryAfterFail"] == 1
     assert r["retryQueued"] == 0
     assert r["retry"] == [3, False, "b"]
-    assert r["demo"] == 0
     assert r["contradicted"] == ["b", True, "LATCH"]
     assert r["f"] == ["f", 3]
-    assert r["incomplete"] == ["f", True]
-    assert r["sseLost"] == ["g", False, 7]
-    # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear.
+    # A result seen in a behind event raises the cutoff and is never rendered, also when replayed.
+    assert r["staleAf"] == [[50], 60]
+    assert r["staleAfReplay"] == [50]
+    assert r["sampleContradicted"] == ["f", True]
+    assert r["incomplete"] == ["i", True]
+    assert r["sseLostPlain"] == ["i", 0, True]
+    assert r["sseLost"] == ["g", False, 9]
+    assert r["demo"] == 0
+    assert r["demoStopped"] == [0, "DEMO"]
+    # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
+    # and after a confirmation only a fresh event from the confirmed instance is shown as current.
     assert r["shown"] == [
-        ["a1", "first"], ["a1", "pending"], ["b0", "pending"],
+        ["a1", "first"], ["a1", "pending"], ["b0", "pending"], ["a1", "pending"],
         ["b0-next", "same"], ["b0-again", "same"],
         ["b0-again", "pending"], ["c0", "pending"], ["b0-again", "pending"],
         ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
-        ["f2-old", "stale"],
-        ["g0", "pending"],
+        ["f2-old", "stale"], ["f3", "same"],
+        ["f3", "pending"], ["f3", "pending"], ["i0", "same"],
+        ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
     ]
 
 
