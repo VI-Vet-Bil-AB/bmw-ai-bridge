@@ -311,7 +311,9 @@
       reason_pl: waiting.pl,
       reason_i18n: waiting,
     };
-    return { ...st, ai_state: { ...(st.ai_state || {}), vin: "" }, vehicle_context: {}, shield, arbiter: {} };
+    // The snapshot may come from a retired server instance, so its safety settings (DME lock, voltage
+    // limits) are unknown too, never another server's.
+    return { ...st, ai_state: { ...(st.ai_state || {}), vin: "" }, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
   }
 
   function applyStateSnapshot(raw) {

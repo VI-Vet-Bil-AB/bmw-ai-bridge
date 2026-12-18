@@ -10553,6 +10553,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     behind_fn = js_function("behindView")
     assert 'shield_state: "UNKNOWN"' in behind_fn and "vehicle_context: {}" in behind_fn and "arbiter: {}" in behind_fn
     assert 'vin: ""' in behind_fn
+    # Safety settings from a snapshot behind the context (possibly a retired server) are unknown, not reused.
+    assert "safety_config: {}" in behind_fn
     assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
