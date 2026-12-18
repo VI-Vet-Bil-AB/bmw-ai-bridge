@@ -10737,7 +10737,7 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const Lspan = (pl, en, sv) => en;\n"
         "const emptyTelemetryHtml = () => 'IDLE';\n"
         "const state = { liveLatch: null, telemetryMode: 'live' };\n"
-        "function cancelLivePoll() {}\n function stopDemoMode() {}\n function setMode(m) { state.telemetryMode = m; }\n"
+        "function cancelLivePoll() {}\n function stopDemoMode() {}\n function setMode(m) { state.mode = m; }\n"
         "function pollLiveOnce() {}\n"
         "const INSTRUMENTS = {};\n function updateInstrument() {}\n function resetPeaks() {}\n function drawAllCharts() {}\n"
         "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
@@ -10758,8 +10758,11 @@ def test_ui_live_wait_message_behaviour() -> None:
         "grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
         # The same forced reset when polling is off shows the idle hint.
         "stopLivePolling(); grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
+        # Restart from the demo source: the source becomes live and the demo readings give way to the wait.
+        "state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; startLivePolling();\n"
+        "r.push(state.telemetryMode, state.mode, grid.innerHTML.includes('data-live-wait'));\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE"]
+    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True]
