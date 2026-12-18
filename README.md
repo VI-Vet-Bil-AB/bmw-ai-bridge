@@ -35,7 +35,7 @@ Connect **Claude Desktop, Cursor, Codex, Antigravity**, or any **Model Context P
 > **Live Vehicle Verification (BMW F48 X1 xDrive28i — ENET / BN2020):**
 > Tested live on a real BMW F48 across **read-only diagnostics, live telemetry, E-Sys/PSdZ VCM/SVT/NCD backup, ISTA KB test plans, FDL patching/signing, and SafetyGate interlocks**:
 > - **Verified live on vehicle:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` ECUs `complete`), `ediabas_live_telemetry` (all 5 presets — `54/54` reads OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ — VIN, I-Step, FA, `20/20` ECUs SVT), `vehicle_snapshot_backup` (`full_backup=True`, SHA-256 verified **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + BTLD signing), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + live SafetyGate `< 12.2 V` protection), `ista_calculate_test_plan`, and Zero-Write Web UI Cockpit.
-> - **Next step:** Live ECU write (`esys_coding_execute(dry_run=False)`) with an external battery power supply / maintainer connected. If you hit any edge cases on other chassis/ECUs, please [open a GitHub Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) with logs!
+> - **Next step:** Live ECU write (`esys_coding_execute(dry_run=False)`) with an external battery power supply / maintainer connected. If you hit any edge cases on other chassis/ECUs, please [open a GitHub Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) with steps to reproduce using synthetic data. Do not attach customer vehicle logs or identifiers.
 
 > [!NOTE]
 > **Code Structure Note:**
