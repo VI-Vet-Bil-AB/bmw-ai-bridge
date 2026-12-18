@@ -10280,5 +10280,10 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     for pl in ('"WYSOKIE"', '"UWAGA"', '"NISKIE"'):
         assert f"stText = {pl}" not in app_js
     assert 'L("WYSOKIE", "HIGH", "HÖG")' in app_js and 'L("NISKIE", "LOW", "LÅG")' in app_js
-    # A gauge with no reading yet shows "–", not "OK".
+    assert app_js.count('L("UWAGA", "WARNING", "VARNING")') == 2  # upper and lower warning branches
+    # A language switch rebuilds the gauges and replays the last reading instead of blanking it.
+    assert "instLast[id] = [val, min, max, decimals];" in app_js
+    assert "Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));" in app_js
+    # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in app_js
+    assert '<span class="inst-num mono" id="val-${id}">–</span>' in app_js

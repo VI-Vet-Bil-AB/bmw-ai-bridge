@@ -70,16 +70,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     },
     "cockpit_zf8hp_drivetrain": {
         "name": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
-        "description": "Temperatura oleju skrzyni ATF, aktualny bieg, sprzęgło hydrokinetyczne i obroty wej/wyj.",
+        "description": "Obroty silnika, temperatura oleju skrzyni ATF, aktualny bieg i obroty wej/wyj.",
         "name_i18n": {
             "pl": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
             "en": "ZF 8HP + Drivetrain (Gear / ATF / RPM)",
             "sv": "ZF 8HP + drivlina (växel / ATF / varvtal)",
         },
         "description_i18n": {
-            "pl": "Temperatura oleju skrzyni ATF, aktualny bieg, sprzęgło hydrokinetyczne i obroty wej/wyj.",
-            "en": "Gearbox ATF temperature, current gear, torque converter and input/output speed.",
-            "sv": "Växellådans ATF-temperatur, aktuell växel, momentomvandlare och in-/utgående varvtal.",
+            "pl": "Obroty silnika, temperatura oleju skrzyni ATF, aktualny bieg i obroty wej/wyj.",
+            "en": "Engine RPM, gearbox ATF temperature, current gear and input/output speed.",
+            "sv": "Motorvarvtal, växellådans ATF-temperatur, aktuell växel och in-/utgående varvtal.",
         },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},

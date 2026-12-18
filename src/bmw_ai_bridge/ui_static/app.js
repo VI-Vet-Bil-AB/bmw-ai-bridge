@@ -1002,6 +1002,9 @@
     "inst-temp":  { label: "Temp. oleju",    labelEn: "Oil Temp",     labelSv: "Oljetemp.",     unit: "°C",   min: 40,   max: 140,  warn: 115,  danger: 128,  cls: "zone-warn" },
   };
 
+  // Last reading per gauge, so a language switch (which rebuilds the gauges) keeps the value and status.
+  const instLast = {};
+
   function initInstruments() {
     Object.entries(INSTRUMENTS).forEach(([id, cfg]) => {
       const el = document.getElementById(id);
@@ -1012,7 +1015,7 @@
           <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>
         </div>
         <div class="inst-reading">
-          <span class="inst-num mono" id="val-${id}">0</span>
+          <span class="inst-num mono" id="val-${id}">–</span>
           <span class="inst-unit">${esc(cfg.unit)}</span>
         </div>
         <div class="inst-bar-track">
@@ -1024,9 +1027,11 @@
         </div>
       `;
     });
+    Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));
   }
 
   function updateInstrument(id, val, min, max, decimals = 0) {
+    instLast[id] = [val, min, max, decimals];
     const cfg = INSTRUMENTS[id];
     const numEl = document.getElementById(`val-${id}`);
     const barEl = document.getElementById(`bar-${id}`);
