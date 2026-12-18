@@ -1004,8 +1004,6 @@
     "inst-temp":  { label: "Temp. oleju",    labelEn: "Oil Temp",     labelSv: "Oljetemp.",     unit: "°C",   min: 40,   max: 140,  warn: 115,  danger: 128,  cls: "zone-warn" },
   };
 
-  // Last reading per gauge, so a language switch (which rebuilds the gauges) keeps the value and status.
-
   // Status label per zone. The zone shown is kept on the element (data-st), so a language switch
   // relabels what is on screen without storing or replaying any reading.
   function instStatusText(st) {
