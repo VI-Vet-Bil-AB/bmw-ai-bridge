@@ -1003,15 +1003,32 @@
   };
 
   // Last reading per gauge, so a language switch (which rebuilds the gauges) keeps the value and status.
-  const instLast = {};
+
+  // Status label per zone. The zone shown is kept on the element (data-st), so a language switch
+  // relabels what is on screen without storing or replaying any reading.
+  function instStatusText(st) {
+    if (st === "high") return L("WYSOKIE", "HIGH", "HÖG");
+    if (st === "warn") return L("UWAGA", "WARNING", "VARNING");
+    if (st === "low") return L("NISKIE", "LOW", "LÅG");
+    if (st === "ok") return "OK";
+    return "–";
+  }
 
   function initInstruments() {
     Object.entries(INSTRUMENTS).forEach(([id, cfg]) => {
       const el = document.getElementById(id);
       if (!el) return;
+      const labelEl = document.getElementById(`label-${id}`);
+      const stEl = document.getElementById(`status-${id}`);
+      if (labelEl && stEl) {
+        // Already built: relabel in place, keep the reading and zone that are shown.
+        labelEl.textContent = L(cfg.label, cfg.labelEn, cfg.labelSv);
+        stEl.textContent = instStatusText(stEl.dataset.st || "");
+        return;
+      }
       el.innerHTML = `
         <div class="inst-head">
-          <span>${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
+          <span id="label-${id}">${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
           <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>
         </div>
         <div class="inst-reading">
@@ -1027,11 +1044,9 @@
         </div>
       `;
     });
-    Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));
   }
 
   function updateInstrument(id, val, min, max, decimals = 0) {
-    instLast[id] = [val, min, max, decimals];
     const cfg = INSTRUMENTS[id];
     const numEl = document.getElementById(`val-${id}`);
     const barEl = document.getElementById(`bar-${id}`);
@@ -1040,7 +1055,7 @@
     if (val == null || Number.isNaN(Number(val))) {
       numEl.textContent = "–";
       barEl.style.width = "0%";
-      if (stEl) stEl.textContent = "–";
+      if (stEl) { stEl.dataset.st = ""; stEl.textContent = "–"; }
       return;
     }
     const n = Number(val);
@@ -1049,14 +1064,14 @@
     barEl.style.width = `${pct.toFixed(1)}%`;
 
     let zone = cfg.cls;
-    let stText = "OK";
-    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; stText = L("WYSOKIE", "HIGH", "HÖG"); }
-    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; stText = L("UWAGA", "WARNING", "VARNING"); }
-    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; stText = L("NISKIE", "LOW", "LÅG"); }
-    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; stText = L("UWAGA", "WARNING", "VARNING"); }
+    let st = "ok";
+    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; st = "high"; }
+    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; st = "warn"; }
+    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; st = "low"; }
+    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; st = "warn"; }
 
     barEl.className = `inst-bar-fill ${zone}`;
-    if (stEl) stEl.textContent = stText;
+    if (stEl) { stEl.dataset.st = st; stEl.textContent = instStatusText(st); }
   }
 
   initInstruments();
@@ -1247,13 +1262,15 @@
     if (state.demoTimer) {
       clearInterval(state.demoTimer);
       state.demoTimer = null;
+      // Simulated readings are not left on the gauges once the simulation stops.
+      Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
       $("#btn-gauge-demo").textContent = L("Symulacja biurkowa", "Desk Simulation", "Skrivbordssimulering");
     }
   }
 
   function resetTelemetryBuffer(newMode, force = false) {
-    // Every start of a source (demo, live, another vehicle) clears the gauges and their cached
-    // readings, so nothing from before is shown or replayed as current until a new sample arrives.
+    // Every start of a source (demo, live, another vehicle) clears the gauges, so nothing from
+    // before is shown as current until a new sample arrives.
     Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];

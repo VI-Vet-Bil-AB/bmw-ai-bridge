@@ -10277,30 +10277,37 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
         assert preset["name_i18n"]["pl"] == preset["name"], key
     assert "Prędkość" not in UI_GAUGE_PRESETS["cockpit_sport_gauges"]["name_i18n"]["en"]
     app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
-    for pl in ('"WYSOKIE"', '"UWAGA"', '"NISKIE"'):
-        assert f"stText = {pl}" not in app_js
-    assert 'L("WYSOKIE", "HIGH", "HÖG")' in app_js and 'L("NISKIE", "LOW", "LÅG")' in app_js
-    assert app_js.count('L("UWAGA", "WARNING", "VARNING")') == 2  # upper and lower warning branches
-    # A language switch rebuilds the gauges and replays the last reading instead of blanking it.
-    assert "instLast[id] = [val, min, max, decimals];" in app_js
-    init = app_js[app_js.index("function initInstruments()"):app_js.index("function updateInstrument(")]
-    replay = "Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));"
-    assert init.index("el.innerHTML") < init.index(replay)
     def js_function(name: str) -> str:
         # Body of a top-level function inside the app.js IIFE (ends at the first two-space-indented "}").
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0]
 
+    # Each zone has its own translated label; the upper and lower warnings both map to "warn".
+    status = js_function("instStatusText")
+    assert 'if (st === "high") return L("WYSOKIE", "HIGH", "HÖG");' in status
+    assert 'if (st === "warn") return L("UWAGA", "WARNING", "VARNING");' in status
+    assert 'if (st === "low") return L("NISKIE", "LOW", "LÅG");' in status
+    update = js_function("updateInstrument")
+    assert 'n >= cfg.warn) { zone = "zone-warn"; st = "warn"; }' in update
+    assert 'n <= cfg.warnLow) { zone = "zone-warn"; st = "warn"; }' in update
+    assert '"WYSOKIE"' not in update and '"UWAGA"' not in update and '"NISKIE"' not in update
+    # A missing reading clears the stored zone, so a relabel cannot bring back "OK".
+    missing = update[update.index("if (val == null"):]
+    assert missing.index('stEl.dataset.st = ""') < missing.index("return;")
+    # A language switch relabels the built gauges in place: no reading is stored or replayed.
+    assert "instLast" not in app_js
+    init = js_function("initInstruments")
+    assert "stEl.textContent = instStatusText(stEl.dataset.st" in init
+    assert init.index("instStatusText(") < init.index("el.innerHTML")
     lang = js_function("applyUiLang")
     assert lang.index("state.lang = eff;") < lang.index("initInstruments();")
-    # Changing source (demo, live, another vehicle) clears the cached readings instead of replaying them.
-    reset = app_js[app_js.index("function resetTelemetryBuffer("):app_js.index("function toggleDemoMode(")]
+    # Starting a source (demo, live, another vehicle) and stopping the simulation clear the gauges.
     clear = "Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));"
-    # The clear runs on every call, before (and outside) the history-reset condition.
+    reset = js_function("resetTelemetryBuffer")
     assert reset.index(clear) < reset.index("if (force ||")
-    # Demo start, live start and a vehicle change all go through the reset.
+    assert clear in js_function("stopDemoMode")
     assert 'resetTelemetryBuffer("demo");' in js_function("toggleDemoMode")
     assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
     assert 'resetTelemetryBuffer("live", true);' in js_function("applyStateSnapshot")
     # A gauge with no reading yet shows "–", not "OK" or 0.
-    assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in app_js
-    assert '<span class="inst-num mono" id="val-${id}">–</span>' in app_js
+    assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
+    assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
