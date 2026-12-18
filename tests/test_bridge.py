@@ -10381,7 +10381,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert gen_end > gen_start
     assert r9.json()["vehicle_context_generation"] == gen_end
     inst = r9.json()["ui_instance"]
-    assert isinstance(inst, str) and inst
+    # 16 hex digits of start time, then 8 random hex digits (the browser orders instances by the first part).
+    assert isinstance(inst, str) and re.fullmatch(r"[0-9a-f]{24}", inst), inst
     # A clear right after the record moves the arbiter on before the response is built: the sample
     # belongs to the previous context, so it is answered as a vehicle change without readings.
     captured: dict[str, int] = {}
@@ -10399,6 +10400,9 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r10.status_code == 409, r10.text
     assert r10.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
     assert not {"scalars", "readings"} & set(r10.json())
+    # The mismatch names the context the vehicle changed to, so the browser resets its samples at once.
+    assert r10.json()["ui_instance"] == inst
+    assert r10.json()["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
     assert arb.status()["vehicle_context_generation"] > captured["gen"]
     # The same when the context moves on while the final shield is read, after the record.
     recorded: dict[str, bool] = {}
@@ -10903,11 +10907,19 @@ def test_ui_live_context_tracker_behaviour() -> None:
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # still instance b at generation 1
         "r.push(liveContextBehind('a', 9), liveContextBehind('b', 0), liveContextBehind('b', 1), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
         "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # unchanged by the check
+        # Real instance ids carry the start time: an instance never seen before that started earlier than
+        # the current one is stale (and retired); one that started later is adopted.
+        "const OLD = '0000000000000001aaaaaaaa', CUR = '0000000000000002bbbbbbbb', NEWER = '0000000000000003cccccccc';\n"
+        "noteLiveContext(CUR, 5);\n"
+        "r.push(noteLiveContext(OLD, 9), state.liveCtxInstance, noteLiveContext(OLD, 9), noteLiveContext(CUR, 5));\n"
+        "r.push(noteLiveContext(NEWER, 0), state.liveCtxInstance, noteLiveContext(CUR, 6));\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1]
+    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1, True, True, False, True, "b", 1,
+        "stale", "0000000000000002bbbbbbbb", "stale", "same", "new", "0000000000000003cccccccc", "stale",
+    ]
 
 
 def test_ui_auto_follow_and_bootstrap_behaviour() -> None:

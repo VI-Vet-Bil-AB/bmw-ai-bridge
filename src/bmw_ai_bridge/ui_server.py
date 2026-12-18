@@ -662,7 +662,9 @@ def create_ui_app(
     eff_event_bus = event_bus or McpUiEventBus(cfg.paths.audit_dir)
     cs_catalog = CheatsheetCatalog(cfg.paths.cheatsheets_dir)
     # Identifies this app instance; the arbiter's vehicle context generation restarts from zero with it.
-    ui_instance = secrets.token_hex(8)
+    # 16 hex digits of start time (ns) then 8 random hex digits, so the browser can order instances and
+    # never adopt a late answer from an instance that started before the one it already follows.
+    ui_instance = f"{time.time_ns():016x}{secrets.token_hex(4)}"
     ocm_store = OpenCafdMapStore(cfg.paths.opencafdmap_dir, cheatsheets_dir=cfg.paths.cheatsheets_dir)
 
     _ista_net_lock = threading.Lock()
@@ -1269,6 +1271,9 @@ def create_ui_app(
                     "sv": "Bilen byttes under avläsningen. Resultatet kastades.",
                 },
                 "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                # The context the vehicle changed to, so the browser drops the previous vehicle's samples now.
+                "ui_instance": ui_instance,
+                "vehicle_context_generation": eff_arbiter.vehicle_context_generation(),
             }
 
         def _poll_once() -> tuple[int, dict[str, Any]]:
