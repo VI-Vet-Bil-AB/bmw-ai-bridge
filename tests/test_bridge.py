@@ -10286,7 +10286,11 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     init = app_js[app_js.index("function initInstruments()"):app_js.index("function updateInstrument(")]
     replay = "Object.entries(instLast).forEach(([id, args]) => updateInstrument(id, ...args));"
     assert init.index("el.innerHTML") < init.index(replay)
-    lang = app_js[app_js.index("function applyUiLang("):]
+    def js_function(name: str) -> str:
+        # Body of a top-level function inside the app.js IIFE (ends at the first two-space-indented "}").
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0]
+
+    lang = js_function("applyUiLang")
     assert lang.index("state.lang = eff;") < lang.index("initInstruments();")
     # Changing source (demo, live, another vehicle) clears the cached readings instead of replaying them.
     reset = app_js[app_js.index("function resetTelemetryBuffer("):app_js.index("function toggleDemoMode(")]
@@ -10294,9 +10298,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # The clear runs on every call, before (and outside) the history-reset condition.
     assert reset.index(clear) < reset.index("if (force ||")
     # Demo start, live start and a vehicle change all go through the reset.
-    assert 'resetTelemetryBuffer("demo");' in app_js
-    assert 'resetTelemetryBuffer("live");' in app_js
-    assert 'resetTelemetryBuffer("live", true);' in app_js
+    assert 'resetTelemetryBuffer("demo");' in js_function("toggleDemoMode")
+    assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
+    assert 'resetTelemetryBuffer("live", true);' in js_function("applyStateSnapshot")
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in app_js
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in app_js
