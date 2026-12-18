@@ -6,6 +6,7 @@ import re
 import subprocess
 import shutil
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -10728,9 +10729,31 @@ def test_ui_live_wait_message_behaviour() -> None:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
     index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
-    grid_start = index_html.index('id="raw-readings-grid">') + len('id="raw-readings-grid">')
-    initial_grid = index_html[grid_start:index_html.index("</div>\n          </div>", grid_start) + len("</div>")]
-    assert 'data-i18n="empty_telemetry"' in initial_grid
+
+    class _IdleInGrid(HTMLParser):
+        # Finds the shipped idle element under #raw-readings-grid, independent of formatting.
+        def __init__(self) -> None:
+            super().__init__()
+            self.depth = 0
+            self.found = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            a = dict(attrs)
+            if self.depth:
+                self.depth += 1
+                self.found = self.found or a.get("data-i18n") == "empty_telemetry"
+            elif a.get("id") == "raw-readings-grid":
+                self.depth = 1
+
+        def handle_endtag(self, tag: str) -> None:
+            if self.depth:
+                self.depth -= 1
+
+    parser = _IdleInGrid()
+    parser.feed(index_html)
+    assert parser.found
+    # The cockpit selector only needs this attribute on a descendant of the grid.
+    initial_grid = '<div class="empty-box"><p data-i18n="empty_telemetry">idle</p></div>'
     script = (
         "const cls = () => ({ add() {}, remove() {}, contains() { return true; } });\n"
         f"const INITIAL = {json.dumps(initial_grid)};\n"
@@ -10745,7 +10768,7 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const state = { liveLatch: null };\n"
         "function setMode(m) { state.mode = m; }\n"
         # Every Start dispatches one poll, while polling is active and for the current generation.
-        "const polls = [];\n function pollLiveOnce(gen) { polls.push(state.pollingActive === true && gen === state.pollingGen); }\n"
+        "const polls = [];\n function pollLiveOnce(gen) { polls.push({ active: state.pollingActive === true, gen }); }\n"
         # A clearInterval spy notes how many polls had been dispatched when the simulation timer stopped.
         "const cleared = [];\n const clearInterval = (t) => { cleared.push([t, polls.length]); };\n"
         + fn("cancelLivePoll") + "\n" + fn("stopDemoMode") + "\n"
@@ -10753,17 +10776,20 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
         + fn("liveWaitHtml") + "\n" + fn("resetTelemetryBuffer") + "\n"
         + fn("stopLivePolling") + "\n" + fn("startLivePolling") + "\n"
-        "const r = [];\n"
-        "startLivePolling(); r.push(state.telemetryMode, grid.innerHTML.includes('data-live-wait')); stopLivePolling();\n"
-        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling();\n"
+        "const r = [];\n const startChecks = [];\n"
+        # Each Start dispatches exactly one poll, while active, for the generation still current when Start returns.
+        "function start() { const n = polls.length; startLivePolling(); const p = polls[n];\n"
+        "  startChecks.push(polls.length === n + 1 && Boolean(p && p.active && p.gen === state.pollingGen)); }\n"
+        "start(); r.push(state.telemetryMode, grid.innerHTML.includes('data-live-wait')); stopLivePolling();\n"
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; start();\n"
         "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
         "stopLivePolling(); r.push(grid.innerHTML);\n"  # waiting -> idle
         # Stop from an active poll keeps a reading or an error on screen.
-        "startLivePolling(); grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"
-        "startLivePolling(); grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"
-        "grid.innerHTML = 'SAMPLE'; startLivePolling(); r.push(grid.innerHTML);\n"  # no latch: history stays
+        "start(); grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"
+        "start(); grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"
+        "grid.innerHTML = 'SAMPLE'; start(); r.push(grid.innerHTML);\n"  # no latch: history stays
         # Latch -> restart -> stop -> start again: the idle hint never stays while polling is on.
-        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling(); stopLivePolling(); startLivePolling();\n"
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; start(); stopLivePolling(); start();\n"
         "r.push(grid.innerHTML.includes('data-live-wait'));\n"
         # A newer vehicle snapshot forces a reset while polling waits: still the wait message, not idle.
         "grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
@@ -10771,16 +10797,16 @@ def test_ui_live_wait_message_behaviour() -> None:
         "stopLivePolling(); grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
         # Restart from the demo source: the source becomes live and the demo readings give way to the wait.
         "stopLivePolling(); state.telemetryMode = 'demo'; state.demoTimer = 77; grid.innerHTML = 'DEMO';\n"
-        "const pollsBefore = polls.length; startLivePolling();\n"
+        "const pollsBefore = polls.length; start();\n"
         "r.push(state.telemetryMode, state.mode, grid.innerHTML.includes('data-live-wait'));\n"
         # The running simulation is cancelled before the live poll is dispatched.
         "r.push(state.demoTimer, JSON.stringify(cleared) === JSON.stringify([[77, pollsBefore]]));\n"
-        "r.push(polls);\n"
+        "r.push(startChecks);\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout)
-    starts = script.count("startLivePolling();")
-    assert result.pop() == [True] * starts
+    checks = result.pop()
+    assert len(checks) == 8 and all(checks)
     assert result == ["live", True, True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True, None, True]
