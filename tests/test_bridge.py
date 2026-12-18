@@ -10307,7 +10307,12 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert clear in js_function("stopDemoMode")
     assert 'resetTelemetryBuffer("demo");' in js_function("toggleDemoMode")
     assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
-    assert 'resetTelemetryBuffer("live", true);' in js_function("applyStateSnapshot")
+    snapshot = js_function("applyStateSnapshot")
+    assert 'resetTelemetryBuffer("live", true);' in snapshot
+    # A vehicle change during live polling starts a new poll generation, so a sample still in flight
+    # for the previous vehicle is discarded instead of drawn.
+    assert snapshot.index("if (state.pollingActive) startLivePolling();") < snapshot.index('resetTelemetryBuffer("live", true);')
+    assert "state.pollingGen = (state.pollingGen || 0) + 1;" in js_function("stopLivePolling")
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init

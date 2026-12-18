@@ -308,6 +308,8 @@
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
     if (state.telemetryMode === "live" && state.lastLiveVin && vin && vin !== state.lastLiveVin) {
+      // Restart polling first: a new generation drops any sample still in flight for the old vehicle.
+      if (state.pollingActive) startLivePolling();
       resetTelemetryBuffer("live", true);
     }
     if (vin) state.lastLiveVin = vin;
