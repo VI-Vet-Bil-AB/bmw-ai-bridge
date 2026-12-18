@@ -133,6 +133,7 @@
     mode: "observer",
     latest: null,
     lastAutoFollowKey: "",
+    autoFollowSuppressedTs: -Infinity, // newest result seen in a behind snapshot: nothing at or below it renders
     esysLoaded: false,
     esysData: null,
 
@@ -147,6 +148,15 @@
     zero100StartTs: null,
     zero100Armed: false,
     lastLiveVin: "",
+    liveCtxGen: null,
+    liveCtxInstance: "",
+    liveCtxConfirming: false,
+    liveCtxPending: false,
+    liveCtxRetryTimer: null,
+    liveCtxAwaitFresh: false,
+    liveCtxEpoch: 0,
+    liveCtxSeenDuring: null,
+    lastLiveVinCtx: "",
     autoFollowGen: 0,
     esysFileGen: 0,
     csSearchGen: 0,
@@ -271,6 +281,8 @@
   // ------------------------------------------------------------------------
   function showPollingPause(shieldOrText) {
     state.pollingYielded = true;
+    // Kept so a language switch can relabel the visible pause reason (a behind snapshot does not).
+    state.pauseReason = shieldOrText;
     const sh = shieldOrText && typeof shieldOrText === "object" ? shieldOrText : null;
     const plText = sh ? sh.reason_pl : shieldOrText;
     const text = sh?.reason_i18n?.[state.lang] || (state.lang === "pl" ? plText : "");
@@ -292,10 +304,101 @@
     return { ...st, vehicle_context: vctx, shield, arbiter: {} };
   }
 
-  function applyStateSnapshot(raw) {
+  // A snapshot older than the vehicle context already shown (a live sample advanced it, or the snapshot
+  // was delayed): its vehicle, telemetry, bus lock and shield are shown as unknown until a current one
+  // arrives, so newer gauges are never labelled with the previous vehicle.
+  function behindView(st) {
+    const waiting = {
+      pl: "Stan pojazdu nieaktualny: oczekiwanie na aktualizację",
+      en: "Vehicle state out of date: waiting for an update",
+      sv: "Fordonsläget är inaktuellt: väntar på uppdatering",
+    };
+    const shield = {
+      shield_state: "UNKNOWN",
+      live_polling_allowed: st.shield?.live_polling_allowed,
+      reason_pl: waiting.pl,
+      reason_i18n: waiting,
+    };
+    // The snapshot may come from a replaced server instance, so its safety settings (DME lock, voltage
+    // limits) are unknown too, never another server's.
+    // ECU results from the old snapshot are not verified for the context shown: they show as unread.
+    // The active tool, narration and plan badge of a replaced server are not shown as current either.
+    const ai = {
+      ...(st.ai_state || {}), vin: "", last_health_snapshot: null, target_ecu: "",
+      ai_active: false, current_tool: "", pending_plan_hash_prefix: "", narration_pl: waiting.pl, narration_i18n: waiting,
+    };
+    return { ...st, ai_state: ai, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
+  }
+
+  // Shows the latest AI result in the inspector once. A result seen in a behind snapshot may belong to
+  // the previous vehicle: it is suppressed for good (also while Auto-Follow is off), so a later
+  // snapshot that still carries it, or a replay of an older cached one, never renders it.
+  function dispatchAutoFollow(af, behind) {
+    if (!af) return;
+    // Results are ordered by their server timestamp. A result seen in a behind snapshot raises the
+    // watermark, and no result at or below it is ever rendered (bounded storage, no replays).
+    const ts = Number(af.ts);
+    if (!Number.isFinite(ts)) return;
+    if (behind) {
+      if (ts > state.autoFollowSuppressedTs) state.autoFollowSuppressedTs = ts;
+      return;
+    }
+    const afKey = `${af.ts}:${af.type}:${af.doc_id || af.stream_id || af.query || af.fault_hex || ""}`;
+    if (!$("#chk-autofollow").checked || afKey === state.lastAutoFollowKey || ts <= state.autoFollowSuppressedTs) return;
+    state.lastAutoFollowKey = afKey;
+    renderAutoFollow(af);
+  }
+
+  // While the instance is unconfirmed a result is neither shown nor suppressed: the next confirmed
+  // snapshot decides.
+  function autoFollowFor(ctxChange, af) {
+    if (ctxChange !== "pending") dispatchAutoFollow(af, ctxChange === "stale");
+  }
+
+  // The live context as one comparable key (server instance and generation).
+  function liveCtxKey() {
+    return `${state.liveCtxInstance}:${state.liveCtxGen}`;
+  }
+
+  // True when a /api/state response is superseded: while it was in flight a live sample moved the
+  // context (ctxAtDispatch is liveCtxKey() from before the request) to an instance other than the
+  // response's own. Such a bootstrap snapshot must not switch back from that instance.
+  function bootstrapSuperseded(ctxAtDispatch, snap) {
+    return liveCtxKey() !== ctxAtDispatch && snap?.ui_instance !== state.liveCtxInstance;
+  }
+
+  // The vehicle context change a state snapshot represents (see noteLiveContext). While the stream is down
+  // snapshots are only checked read-only (an instance confirmation can still adopt a restarted server).
+  // fresh: the snapshot is a state event just received from the stream (not a cached redraw).
+  // After a confirmation only such an event from the confirmed instance is shown as current: until then
+  // the cached snapshot, which may predate a latch or a restart, is redrawn as unknown (also on a
+  // language switch).
+  function classifySnapshot(raw, fresh = false) {
+    const rawGen = raw.arbiter?.vehicle_context_generation;
+    if (!state.sseLost) {
+      if (state.liveCtxAwaitFresh && !fresh) return "pending";
+      const c = noteLiveContext(raw.ui_instance, rawGen);
+      if (state.liveCtxAwaitFresh) {
+        if (c === "first" || c === "same" || c === "new") state.liveCtxAwaitFresh = false;
+        else if (c === "unknown") return "pending";
+      }
+      return c;
+    }
+    if (state.liveCtxPending || state.liveCtxAwaitFresh) return "pending";
+    return liveContextBehind(raw.ui_instance, rawGen) ? "stale" : "unknown";
+  }
+
+  function applyStateSnapshot(raw, fresh = false) {
     if (!raw || !raw.ok) return;
-    state.latest = raw;
-    const st = state.sseLost ? staleView(raw) : raw;
+    // Live telemetry belongs to one vehicle context: the server instance plus the arbiter's context
+    // generation (VIN, target, transport or a clear). An older snapshot is neither cached nor shown.
+    // While the stream is down nothing is adopted, but a snapshot from another server instance,
+    // or one behind the context already shown, is still treated as behind.
+    const ctxChange = classifySnapshot(raw, fresh);
+    // "pending": the running server instance is being confirmed; everything is shown as unknown.
+    const behind = ctxChange === "stale" || ctxChange === "pending";
+    if (!behind) state.latest = raw;
+    const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;
 
     const ai = st.ai_state || {};
     const shield = st.shield || {};
@@ -307,13 +410,27 @@
     const na = "–"; // missing value: never 0 (project rule)
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
-    if (state.telemetryMode === "live" && state.lastLiveVin && vin && vin !== state.lastLiveVin) {
+    // A newer context or another server instance clears the previous context's samples; a sample still
+    // in flight for it is dropped by the generation check in pollLiveOnce, so the poll that discovered
+    // the vehicle is not cancelled.
+    // A change of the displayed VIN (also the AI-state fallback, which the generation does not cover)
+    // starts a new poll generation as well, so a sample in flight for the previous vehicle is discarded.
+    // Only a change within the context the previous VIN was seen in counts: when the context advanced
+    // in between (for example a sample for the new vehicle arrived first), the reset already happened.
+    const ctxKey = liveCtxKey();
+    const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);
+    if (vin) {
+      state.lastLiveVin = vin;
+      state.lastLiveVinCtx = ctxKey;
+    }
+    if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {
+      if (vinChanged && state.pollingActive) restartLivePolling();
       resetTelemetryBuffer("live", true);
     }
-    if (vin) state.lastLiveVin = vin;
     const iface = vctx.interface || scfg.default_interface || "ENET";
     const ip = vctx.target_ip || scfg.default_enet_ip || "";
-    $("#top-iface").textContent = ip ? `${iface} ${ip}` : iface;
+    // Behind the context shown, the connection is unknown too (not the ENET default).
+    $("#top-iface").textContent = behind ? na : ip ? `${iface} ${ip}` : iface;
     $("#top-volt").textContent = vctx.voltage_v != null ? `${Number(vctx.voltage_v).toFixed(2)} V` : na;
     $("#top-rpm").textContent = vctx.rpm != null ? `${Math.round(Number(vctx.rpm))} rpm` : na;
     $("#top-speed").textContent = vctx.vehicle_speed_kmh != null ? `${Math.round(Number(vctx.vehicle_speed_kmh))} km/h` : na;
@@ -346,8 +463,11 @@
     }
     sp.title = shield.reason_i18n?.[state.lang] || shield.reason_pl || "";
 
-    // AI-Priority Yield banner
-    if (state.pollingActive && !shield.live_polling_allowed) {
+    // AI-Priority Yield banner. A snapshot behind the context shown neither pauses nor resumes: the last
+    // current shield or poll keeps deciding.
+    if (behind) {
+      // unchanged
+    } else if (state.pollingActive && !shield.live_polling_allowed) {
       showPollingPause(shield);
     } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {
       state.pollingYielded = false;
@@ -401,19 +521,17 @@
     renderStream(st.recent_events || []);
 
     // Auto-Follow Inspector
-    if ($("#chk-autofollow").checked && ai.last_auto_follow) {
-      const afKey = `${ai.last_auto_follow.ts}:${ai.last_auto_follow.type}:${ai.last_auto_follow.doc_id || ai.last_auto_follow.stream_id || ai.last_auto_follow.query || ai.last_auto_follow.fault_hex || ""}`;
-      if (afKey !== state.lastAutoFollowKey) {
-        state.lastAutoFollowKey = afKey;
-        renderAutoFollow(ai.last_auto_follow);
-      }
-    }
+    autoFollowFor(ctxChange, ai.last_auto_follow);
 
-    // Piggyback readings into instruments when idle (also clear stale readings when absent, #56)
+    // Piggyback readings into instruments when idle (also clear stale readings when absent, #56).
+    // During a bus latch (seen by this tab or reported by the server) the stored readings predate it:
+    // the gauges stay "–".
     if (!state.demoTimer && !state.pollingActive) {
-      updateInstrument("inst-volt", vctx.voltage_v ?? null, 10, 15.5, 2);
-      updateInstrument("inst-rpm", vctx.rpm ?? null, 0, 7500, 0);
-      updateInstrument("inst-speed", vctx.vehicle_speed_kmh ?? null, 0, 280, 0);
+      const latched = Boolean(state.liveLatch) || shState === "UNRESOLVED_LATCH" || Boolean(arb.unresolved_operation?.active);
+      const idle = latched ? {} : vctx;
+      updateInstrument("inst-volt", idle.voltage_v ?? null, 10, 15.5, 2);
+      updateInstrument("inst-rpm", idle.rpm ?? null, 0, 7500, 0);
+      updateInstrument("inst-speed", idle.vehicle_speed_kmh ?? null, 0, 280, 0);
     }
 
     // Safety & Arbiter view
@@ -1002,17 +1120,35 @@
     "inst-temp":  { label: "Temp. oleju",    labelEn: "Oil Temp",     labelSv: "Oljetemp.",     unit: "°C",   min: 40,   max: 140,  warn: 115,  danger: 128,  cls: "zone-warn" },
   };
 
+  // Status label per zone. The zone shown is kept on the element (data-st), so a language switch
+  // relabels what is on screen without storing or replaying any reading.
+  function instStatusText(st) {
+    if (st === "high") return L("WYSOKIE", "HIGH", "HÖG");
+    if (st === "warn") return L("UWAGA", "WARNING", "VARNING");
+    if (st === "low") return L("NISKIE", "LOW", "LÅG");
+    if (st === "ok") return "OK";
+    return "–";
+  }
+
   function initInstruments() {
     Object.entries(INSTRUMENTS).forEach(([id, cfg]) => {
       const el = document.getElementById(id);
       if (!el) return;
+      const labelEl = document.getElementById(`label-${id}`);
+      const stEl = document.getElementById(`status-${id}`);
+      if (labelEl && stEl) {
+        // Already built: relabel in place, keep the reading and zone that are shown.
+        labelEl.textContent = L(cfg.label, cfg.labelEn, cfg.labelSv);
+        stEl.textContent = instStatusText(stEl.dataset.st || "");
+        return;
+      }
       el.innerHTML = `
         <div class="inst-head">
-          <span>${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
-          <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">OK</span>
+          <span id="label-${id}">${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
+          <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>
         </div>
         <div class="inst-reading">
-          <span class="inst-num mono" id="val-${id}">0</span>
+          <span class="inst-num mono" id="val-${id}">–</span>
           <span class="inst-unit">${esc(cfg.unit)}</span>
         </div>
         <div class="inst-bar-track">
@@ -1035,7 +1171,7 @@
     if (val == null || Number.isNaN(Number(val))) {
       numEl.textContent = "–";
       barEl.style.width = "0%";
-      if (stEl) stEl.textContent = "–";
+      if (stEl) { stEl.dataset.st = ""; stEl.textContent = "–"; }
       return;
     }
     const n = Number(val);
@@ -1044,14 +1180,14 @@
     barEl.style.width = `${pct.toFixed(1)}%`;
 
     let zone = cfg.cls;
-    let stText = "OK";
-    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; stText = "WYSOKIE"; }
-    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; stText = "UWAGA"; }
-    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; stText = "NISKIE"; }
-    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; stText = "UWAGA"; }
+    let st = "ok";
+    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; st = "high"; }
+    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; st = "warn"; }
+    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; st = "low"; }
+    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; st = "warn"; }
 
     barEl.className = `inst-bar-fill ${zone}`;
-    if (stEl) stEl.textContent = stText;
+    if (stEl) { stEl.dataset.st = st; stEl.textContent = instStatusText(st); }
   }
 
   initInstruments();
@@ -1214,13 +1350,22 @@
       Object.entries(mapObj || {}).forEach(([k, v]) => {
         const opt = document.createElement("option");
         opt.value = k;
-        opt.textContent = v.name || `${k} (${(v.description || "").slice(0, 52)})`;
+        opt.dataset.group = key;
+        opt.textContent = presetOptionLabel(k, v);
         og.appendChild(opt);
       });
       sel.appendChild(og);
     };
+    state.presetData = data;
     addGroup("gauge", data.gauge_presets);
     addGroup("bridge", data.bridge_presets);
+  }
+
+  function presetOptionLabel(k, v) {
+    const name = v.name_i18n?.[state.lang] || v.name;
+    if (name) return name;
+    const desc = v.description_i18n?.[state.lang] || v.description || "";
+    return `${k} (${desc.slice(0, 52)})`;
   }
 
   function presetGroupLabel(key) {
@@ -1233,14 +1378,35 @@
     if (state.demoTimer) {
       clearInterval(state.demoTimer);
       state.demoTimer = null;
+      // Simulated readings are not left on the gauges once the simulation stops.
+      Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
       $("#btn-gauge-demo").textContent = L("Symulacja biurkowa", "Desk Simulation", "Skrivbordssimulering");
     }
   }
 
+  // Shown while live polling waits for its first sample; stopLivePolling turns it back into the idle hint.
+  function liveWaitHtml() {
+    return `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
+  }
+
+  function emptyTelemetryHtml() {
+    return `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
+  }
+
   function resetTelemetryBuffer(newMode, force = false) {
+    // Every start of a source (demo, live, another vehicle) clears the gauges, so nothing from
+    // before is shown as current until a new sample arrives.
+    Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
+      // Raw readings of the previous source or vehicle are not shown under the new one. A latched bus
+      // stays explained until polling is started again.
+      // Rendered now, so it is in the current language.
+      // While live polling is on (possibly paused), a neutral wait replaces the idle "start a read" hint.
+      $("#raw-readings-grid").innerHTML = state.liveLatch
+        ? liveErrorHtml(state.liveLatch)
+        : (state.pollingActive && newMode === "live" ? liveWaitHtml() : emptyTelemetryHtml());
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
@@ -1297,6 +1463,137 @@
     }, 220);
   }
 
+  // Tracks the vehicle context that live telemetry belongs to: the UI server instance plus the
+  // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
+  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance,
+  // "new" for a newer generation or a confirmed switch of instance, "same" otherwise, and "pending"
+  // while the running instance is unconfirmed.
+  // A random instance id says which server sent something, not which one is running now: an event or
+  // sample from another instance may be a late one from a server that has already been replaced. It
+  // marks the instance as unconfirmed: until a fresh /api/state answer (confirmed) says which server runs,
+  // every snapshot, sample and cached redraw is shown as unknown and nothing is cached.
+  function noteLiveContext(instance, gen, confirmed = false) {
+    if (!Number.isInteger(gen)) return state.liveCtxPending && !confirmed ? "pending" : "unknown";
+    const inst = typeof instance === "string" ? instance : "";
+    if (state.liveCtxGen === null) {
+      state.liveCtxGen = gen;
+      state.liveCtxInstance = inst;
+      return "first";
+    }
+    if (confirmed) {
+      state.liveCtxPending = false;
+    } else if (inst !== state.liveCtxInstance) {
+      state.liveCtxPending = true;
+      requestInstanceConfirm();
+      return "pending";
+    }
+    if (state.liveCtxPending) return "pending";
+    if (inst !== state.liveCtxInstance) {
+      state.liveCtxGen = gen;
+      state.liveCtxInstance = inst;
+      return "new";
+    }
+    if (gen < state.liveCtxGen) return "stale";
+    if (gen > state.liveCtxGen) {
+      state.liveCtxGen = gen;
+      return "new";
+    }
+    return "same";
+  }
+
+  // Live gauges and the raw readings show "–" while the running server instance is unconfirmed (a latch
+  // message stays; the desk simulation does not use server readings).
+  function maskLiveGauges() {
+    // A desk simulation, running or stopped, keeps its labelled table and instruments.
+    if (state.demoTimer || state.telemetryMode === "demo") return;
+    updateInstrument("inst-rpm", null, 0, 7500, 0);
+    updateInstrument("inst-speed", null, 0, 280, 0);
+    updateInstrument("inst-boost", null, -0.8, 2.2, 2);
+    updateInstrument("inst-volt", null, 10.0, 15.5, 2);
+    updateInstrument("inst-temp", null, 40, 140, 0);
+    if (!state.liveLatch) $("#raw-readings-grid").innerHTML = state.pollingActive ? liveWaitHtml() : emptyTelemetryHtml();
+  }
+
+  function scheduleConfirmRetry(ms) {
+    clearTimeout(state.liveCtxRetryTimer);
+    state.liveCtxRetryTimer = setTimeout(() => {
+      state.liveCtxRetryTimer = null;
+      if (state.liveCtxPending) requestInstanceConfirm();
+    }, ms);
+  }
+
+  // Asks the running server which instance it is (one request at a time, 5 s timeout, one retry timer).
+  // The answer only confirms identity and generation; its body is never shown, because /api/state and
+  // the stream are built independently and either may be older. The view stays unknown until the next
+  // state event from the confirmed instance (sent on change and as a heartbeat; none while the stream
+  // is down). An answer that is incomplete, or contradicted by an event or sample from another instance
+  // received while it was in flight, is asked again. A confirmation also invalidates every live sample
+  // requested before it.
+  function requestInstanceConfirm() {
+    if (state.liveCtxConfirming) return;
+    state.liveCtxConfirming = true;
+    clearTimeout(state.liveCtxRetryTimer);
+    state.liveCtxRetryTimer = null;
+    maskLiveGauges();
+    // Header, safety view and DME settings of the cached snapshot are shown as unknown too.
+    if (state.latest) applyStateSnapshot(state.latest);
+    // Every instance seen while the request is in flight, with the highest generation seen for it, so a
+    // later event cannot hide an earlier one and an older answer cannot move the generation backwards.
+    const seenDuring = new Map();
+    state.liveCtxSeenDuring = seenDuring;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 5000);
+    fetchJson("/api/state", { signal: ac.signal }).then((snap) => {
+      clearTimeout(timer);
+      state.liveCtxConfirming = false;
+      const inst = snap?.ui_instance;
+      const gen = snap?.arbiter?.vehicle_context_generation;
+      const valid = Boolean(snap && snap.ok && typeof inst === "string" && inst && Number.isInteger(gen));
+      if (state.liveCtxSeenDuring === seenDuring) state.liveCtxSeenDuring = null;
+      const contradicted = valid && [...seenDuring].some(([other, seenGen]) => other !== inst || seenGen > gen);
+      if (!valid || contradicted) {
+        if (state.liveCtxPending) scheduleConfirmRetry(valid ? 0 : 2000);
+        return;
+      }
+      state.liveCtxEpoch += 1;
+      state.liveCtxAwaitFresh = true;
+      const change = noteLiveContext(inst, gen, true);
+      if (change === "new" && state.telemetryMode === "live") resetTelemetryBuffer("live", true);
+    });
+  }
+
+  // Read-only check used while the SSE stream is down: is this context behind the one already shown?
+  // Records which server instances sent events or samples while a confirmation is in flight.
+  function noteSeenInstance(instance, gen) {
+    const seen = state.liveCtxSeenDuring;
+    if (typeof instance !== "string" || !instance || !seen) return;
+    const g = Number.isInteger(gen) ? gen : -1;
+    if (!seen.has(instance) || g > seen.get(instance)) seen.set(instance, g);
+  }
+
+  function liveContextBehind(instance, gen) {
+    if (state.liveCtxGen === null) return false;
+    const inst = typeof instance === "string" ? instance : "";
+    if (inst !== state.liveCtxInstance) return true;
+    return Number.isInteger(gen) && gen < state.liveCtxGen;
+  }
+
+  // Error box for a failed live read (no readings), relabelled on a language switch when localized.
+  function liveErrorHtml(data) {
+    const ei = data.error_i18n;
+    const errHtml = ei && [ei.pl, ei.en, ei.sv].every((t) => typeof t === "string" && t.trim())
+      ? Lspan(ei.pl, ei.en, ei.sv)
+      : esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."));
+    return `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;
+  }
+
+  // A latched bus stops polling and keeps its explanation in the raw readings panel.
+  function showLiveLatch(data) {
+    stopLivePolling();
+    state.liveLatch = { error: data.error, error_i18n: data.error_i18n };
+    $("#raw-readings-grid").innerHTML = liveErrorHtml(state.liveLatch);
+  }
+
   async function pollLiveOnce(expectedGen) {
     const myGen = expectedGen ?? (state.pollingGen || 0);
     if (!state.pollingActive || myGen !== state.pollingGen) return;
@@ -1306,7 +1603,8 @@
     let ac = null;
     let pollStartMs = null;
     try {
-      if (state.latest?.shield && !state.latest.shield.live_polling_allowed) {
+      // Until a fresh state event follows a confirmation, the cached shield may be another server's.
+      if (!state.liveCtxAwaitFresh && state.latest?.shield && !state.latest.shield.live_polling_allowed) {
         showPollingPause(state.latest.shield);
         return;
       }
@@ -1314,6 +1612,9 @@
       const preset = $("#gauge-preset").value || "cockpit_sport_gauges";
       ac = new AbortController();
       state.pollingAbort = ac;
+      const dispatchInstance = state.liveCtxInstance;
+      const dispatchEpoch = state.liveCtxEpoch;
+      const dispatchCtx = `${dispatchInstance}:${state.liveCtxGen}`;
       const data = await fetchJson("/api/live/sample", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1321,6 +1622,60 @@
         signal: ac.signal,
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
+      noteSeenInstance(data.ui_instance, data.vehicle_context_generation);
+      // A sample requested before the latest confirmation may predate a latch or a restart: it is not
+      // shown. A latched bus still stops polling. Its context still counts: another instance starts a
+      // new confirmation, and a newer generation from the confirmed instance (this poll's own
+      // discovery) retires the older context and its history.
+      if (dispatchEpoch !== state.liveCtxEpoch) {
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        const g = data.vehicle_context_generation;
+        if (typeof data.ui_instance === "string" && data.ui_instance && Number.isInteger(g)
+            && noteLiveContext(data.ui_instance, g) === "new") {
+          resetTelemetryBuffer("live", true);
+          if (state.latest) applyStateSnapshot(state.latest);
+        }
+        return;
+      }
+      // A sample read under an older vehicle context than the one already shown is discarded. A newer
+      // context (another vehicle or target, this poll's own discovery or a restarted server) clears the
+      // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
+      // A response from another server instance is never adopted here: noteLiveContext drops it and asks
+      // /api/state which instance is running. One that arrives after such a switch is dropped as well.
+      // A latched bus is bus-wide: it stops polling whichever context the answer belongs to, and a latch
+      // from another instance still masks the current view and asks which instance is running.
+      if (typeof data.ui_instance === "string" && data.ui_instance !== state.liveCtxInstance
+          && dispatchInstance !== state.liveCtxInstance) {
+        if (data.bus_latched_unresolved) {
+          showLiveLatch(data);
+          noteLiveContext(data.ui_instance, data.vehicle_context_generation);
+        }
+        return;
+      }
+      const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
+      if (respCtx === "stale") {
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        return;
+      }
+      // While the running instance is being confirmed no sample is shown; a latched bus still stops polling.
+      if (respCtx === "pending") {
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        return;
+      }
+      // A response without a context (a yield or an error) that arrives after the context changed
+      // belongs to the previous context: it may not pause or clear the new one. A latched bus still stops.
+      if (respCtx === "unknown" && dispatchCtx !== `${state.liveCtxInstance}:${state.liveCtxGen}`) {
+        if (data.bus_latched_unresolved) {
+          // The latch is bus-wide: say why polling stopped, without showing any readings.
+          showLiveLatch(data);
+        }
+        return;
+      }
+      if (respCtx === "new") {
+        resetTelemetryBuffer("live", true);
+        // The cached snapshot now describes an older context: show its vehicle details as unknown.
+        if (state.latest) applyStateSnapshot(state.latest);
+      }
       if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
         const blocked = data.shield && data.shield.live_polling_allowed === false;
         showPollingPause(blocked ? data.shield : data.error);
@@ -1333,8 +1688,8 @@
         updateInstrument("inst-boost", null, -0.8, 2.2, 2);
         updateInstrument("inst-volt", null, 10.0, 15.5, 2);
         updateInstrument("inst-temp", null, 40, 140, 0);
-        $("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."))}</p></div>`;
-        if (data.bus_latched_unresolved) stopLivePolling();
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        else $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
         return;
       }
       state.pollingYielded = false;
@@ -1468,7 +1823,16 @@
   function startLivePolling() {
     stopDemoMode();
     stopLivePolling();
+    // A previous latch notice is replaced on restart; same-vehicle history stays.
+    const hadLatch = Boolean(state.liveLatch);
+    state.liveLatch = null;
     resetTelemetryBuffer("live");
+    if (hadLatch || $('#raw-readings-grid [data-i18n="empty_telemetry"]')) {
+      // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
+      // Real readings are kept; only a latch notice or the idle hint is replaced.
+      // Written after the mode reset, so a reset from another mode cannot replace it.
+      $("#raw-readings-grid").innerHTML = liveWaitHtml();
+    }
     setMode("live");
     state.pollingGen = (state.pollingGen || 0) + 1;
     state.pollingActive = true;
@@ -1477,10 +1841,9 @@
     pollLiveOnce(state.pollingGen);
   }
 
-  function stopLivePolling() {
-    state.pollingGen = (state.pollingGen || 0) + 1;
-    state.pollingActive = false;
-    state.pollingYielded = false;
+  // Cancel the current poll generation: the timer is cleared, the in-flight request is aborted and
+  // a late response fails the generation check in pollLiveOnce.
+  function cancelLivePoll() {
     if (state.pollingTimer) {
       clearTimeout(state.pollingTimer);
       state.pollingTimer = null;
@@ -1489,9 +1852,25 @@
       try { state.pollingAbort.abort(); } catch (_) {}
       state.pollingAbort = null;
     }
+    state.pollingGen = (state.pollingGen || 0) + 1;
+  }
+
+  function stopLivePolling() {
+    cancelLivePoll();
+    state.pollingActive = false;
+    state.pollingYielded = false;
     $("#btn-gauge-start").classList.remove("hidden");
     $("#btn-gauge-stop").classList.add("hidden");
     $("#yield-banner").classList.add("hidden");
+    // A wait for a sample that can no longer arrive goes back to the idle hint; readings and errors stay.
+    if ($("#raw-readings-grid [data-live-wait]")) $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();
+  }
+
+  // Start a new poll generation while polling stays on. Unlike startLivePolling it does not change
+  // the view.
+  function restartLivePolling() {
+    cancelLivePoll();
+    pollLiveOnce(state.pollingGen);
   }
 
   $("#btn-gauge-start").addEventListener("click", startLivePolling);
@@ -1754,16 +2133,22 @@
   // ------------------------------------------------------------------------
   // SSE Stream & Boot
   // ------------------------------------------------------------------------
+  // A state event: its server instance is recorded for any confirmation in flight before it is applied.
+  function onSseState(parsed) {
+    state.sseLost = false;
+    noteSeenInstance(parsed.ui_instance, parsed.arbiter?.vehicle_context_generation);
+    applyStateSnapshot(parsed, true);
+  }
+
   function connectSse() {
     const el = $("#sse-status");
     const es = new EventSource("/api/events/stream");
     es.addEventListener("state", (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
-        state.sseLost = false;
         el.classList.add("connected");
         el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
-        applyStateSnapshot(parsed);
+        onSseState(parsed);
       } catch (_) {}
     });
     es.onerror = () => {
@@ -1811,7 +2196,7 @@
       rail_caption: "Lokalny interfejs 127.0.0.1 bez możliwości zapisu do ECU. Wszystkie zmiany wykonuje MCP z weryfikacją SafetyGate.",
       h1_overview: "Stanowisko diagnostyczne AI",
       lead_overview: "Nasłuch strumienia MCP w trybie pasywnym. Wywołania narzędzi pojawiają się na żywo.",
-      dme_protected: "DME 0x12 / 0x13 chronione",
+      dme_unknown: "DME: status nieznany",
       follow_ai: "Śledź kontekst AI",
       h2_ecu_topology: "Topologia sterowników ECU",
       key_ok: "Odpowiada",
@@ -1939,7 +2324,7 @@
       rail_caption: "Local 127.0.0.1 read-only cockpit with zero ECU write endpoints. All writes go through MCP with SafetyGate.",
       h1_overview: "AI Diagnostic Workbench",
       lead_overview: "Passive MCP event stream monitor. Tool calls appear live as the assistant works.",
-      dme_protected: "DME 0x12 / 0x13 protected",
+      dme_unknown: "DME: status unknown",
       follow_ai: "Auto-follow AI context",
       h2_ecu_topology: "ECU Topology Matrix",
       key_ok: "Responding",
@@ -2067,7 +2452,7 @@
       rail_caption: "Lokalt gränssnitt på 127.0.0.1 utan skrivning till styrdon. Alla skrivningar går via MCP med kontroll i SafetyGate.",
       h1_overview: "AI-diagnosstation",
       lead_overview: "Passiv avlyssning av MCP-händelseströmmen. Verktygsanrop visas live medan assistenten arbetar.",
-      dme_protected: "DME 0x12 / 0x13 skyddade",
+      dme_unknown: "DME: status okänd",
       follow_ai: "Följ AI-kontext",
       h2_ecu_topology: "Styrdonstopologi (ECU)",
       key_ok: "Svarar",
@@ -2209,6 +2594,7 @@
     });
     initInstruments();
     renderPeaks();
+    if (state.pollingYielded && !$("#yield-banner").classList.contains("hidden")) showPollingPause(state.pauseReason);
     const sseEl = $("#sse-status");
     if (sseEl && sseEl.classList.contains("connected")) {
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
@@ -2220,6 +2606,11 @@
     $$("[data-l3-pl]").forEach((el) => { el.textContent = el.dataset[`l3${eff === "sv" ? "Sv" : eff === "en" ? "En" : "Pl"}`]; });
     // Relabel preset groups in place; the selected preset is kept.
     $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
+    const presetMaps = { gauge: state.presetData?.gauge_presets, bridge: state.presetData?.bridge_presets };
+    $$("#gauge-preset option[data-group]").forEach((opt) => {
+      const v = presetMaps[opt.dataset.group]?.[opt.value];
+      if (v) opt.textContent = presetOptionLabel(opt.value, v);
+    });
     drawAllCharts();
     if (state.esysData) {
       const d = state.esysData;
@@ -2270,9 +2661,15 @@
     applyUiLang(savedLang);
     // Load presets asynchronously without blocking initial /api/state or SSE connection (#343)
     loadTelemetryPresets().catch(() => {});
+    // A live sample that arrives first may already have adopted a server instance (for example one that
+    // restarted meanwhile). The delayed bootstrap snapshot then does not switch back from it:
+    // the stream brings the current snapshot.
+    const ctxAtDispatch = liveCtxKey();
     const initial = await fetchJson("/api/state");
     if (initial && initial.ok) {
-      applyStateSnapshot(initial);
+      // A superseded snapshot is skipped; the shield and the DME lock stay unknown until the stream
+      // delivers one.
+      if (!bootstrapSuperseded(ctxAtDispatch, initial)) applyStateSnapshot(initial);
     } else {
       const sp = $("#shield-pill");
       if (sp) {

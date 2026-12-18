@@ -4,7 +4,9 @@ import asyncio
 import json
 import re
 import subprocess
+import shutil
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -6509,6 +6511,13 @@ def test_wave14_zero_write_ui_cockpit_and_ai_shield(cfg, tmp_path, monkeypatch):
             "items": [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]
         })
         assert r_unres.status_code == 503 and r_unres.json().get("bus_latched_unresolved") is True
+        # The latch notice is localized: liveErrorHtml needs nonblank PL, EN and SV text to relabel it.
+        unres_i18n = r_unres.json().get("error_i18n") or {}
+        assert all(isinstance(unres_i18n.get(k), str) and unres_i18n[k].strip() for k in ("pl", "en", "sv")), unres_i18n
+        # Each locale says, in its own language, that the process may still be running.
+        assert "może nadal działać" in unres_i18n["pl"]
+        assert "may still be running" in unres_i18n["en"]
+        assert "kan fortfarande köra" in unres_i18n["sv"]
         assert (orch.arbiter.status().get("unresolved_operation") or {}).get("active") is True
 
         # Subsequent sample MUST yield with 409 UNRESOLVED_LATCH!
@@ -10005,6 +10014,7 @@ def test_wave29_6_agent_adversarial_audit_regressions(cfg, tmp_path, monkeypatch
 
 def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tmp_path, monkeypatch):
     """Live road-test regressions: Sport Gauges speed+boost, ENET auto-discovery in UI, and non-latching clean RO apiBreak."""
+    import contextlib
     import copy
     from starlette.testclient import TestClient
     import bmw_ai_bridge.ui_server as ui_mod
@@ -10026,12 +10036,16 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
 
     arb = VehicleBusArbiter(mutex_name=cfg_u.safety.bus_mutex_name, state_file=Path(cfg_u.safety.bus_state_file))
     eb = McpUiEventBus(cfg_u.paths.audit_dir)
+    # No host process scan: a running BMW tool or a missing tasklist must not make the polls yield.
+    monkeypatch.setattr(VehicleBusArbiter, "external_bus_state", staticmethod(lambda *a, **k: {"state": "clear", "processes": [], "error": ""}))
 
     calls: list[dict] = []
 
     class _FakeOwnedClient:
+        default_mode = "ok"
+
         def __init__(self, _cfg):
-            self.mode = "ok"
+            self.mode = _FakeOwnedClient.default_mode
 
         def close(self):
             pass
@@ -10040,10 +10054,38 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
             p = dict(params or {})
             calls.append({"cmd": cmd, "params": p})
             if cmd == "enet_discover":
+                if self.mode == "clear_in_discover":
+                    # A vehicle_connect clears the context while discovery is in flight.
+                    self.mode = "ok"
+                    arb.clear_vehicle_context()
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.11", "vin": "WBA00000000000000", "protocol": "HSFZ"}]}
+                if self.mode == "no_vin":
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.12", "vin": "", "protocol": "HSFZ"}]}
+                if self.mode == "second_car":
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.11", "vin": "WBA00000000000000", "protocol": "HSFZ"}]}
                 return {
                     "ok": True,
                     "vehicles": [{"ip": "169.254.3.10", "vin": "WBXHT3C30G5E48324", "protocol": "HSFZ"}],
                 }
+            if self.mode == "swap_mid_read":
+                # Another vehicle is selected while this poll is still reading.
+                self.mode = "ok"
+                arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.3.13")
+            if self.mode == "retarget_mid_read":
+                # Same VIN, new target (for example another ENET address) while this poll is still reading.
+                self.mode = "ok"
+                arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.14")
+            if self.mode == "clear_mid_read":
+                # A new vehicle_connect clears the context while this poll is still reading.
+                self.mode = "ok"
+                arb.clear_vehicle_context()
+            if self.mode in ("clear_then_unresolved", "unresolved") and p.get("sgbd") == "g_dsc":
+                # The second channel ends UNKNOWN (after a successful RPM read); in one mode the context
+                # is cleared while it is in flight.
+                if self.mode == "clear_then_unresolved":
+                    arb.clear_vehicle_context()
+                self.mode = "ok"
+                return {"ok": False, "process_left_running": True, "execution_state": "UNKNOWN"}
             if self.mode == "ro_clean_break":
                 return {
                     "ok": False,
@@ -10091,11 +10133,160 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert lv.get("vehicle_speed_kmh") == 40.0
     assert lv.get("voltage_v") == 14.845
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 1
+    # The sample names the context generation it was recorded under.
+    assert d1["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
 
     # 3. Second poll reuses cached ENET IP (no redundant enet_discover broadcast)
     r2 = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert r2.status_code == 200 and r2.json()["ok"] is True
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 1
+
+    # 3b. Another vehicle in the context (no target IP yet) must not reuse the cached IP of the previous
+    # car: the poll discovers again. When only the previous car answers, nothing is read and the new
+    # vehicle's context is kept.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    jobs_before = sum(1 for c in calls if c["cmd"] != "enet_discover")
+    r_mis = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
+    assert r_mis.status_code == 409 and r_mis.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_mis.text
+    mis_i18n = r_mis.json()["error_i18n"]
+    assert isinstance(mis_i18n, dict) and set(mis_i18n) == {"pl", "en", "sv"}
+    assert all(isinstance(v, str) and v.strip() for v in mis_i18n.values())
+    assert mis_i18n["pl"] == r_mis.json()["error"]
+    assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
+    assert arb.last_vehicle().get("vin") == "WBA00000000000000"
+    assert not arb.last_vehicle().get("target_ip")
+    # A responder whose VIN cannot be read is refused the same way.
+    holder[0].mode = "no_vin"
+    r_unk = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_unk.status_code == 409 and r_unk.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_unk.text
+    assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
+    assert arb.last_vehicle().get("vin") == "WBA00000000000000"
+    assert not arb.last_vehicle().get("target_ip")
+    # 3c. When the new vehicle answers at its own IP, the reads go to that IP.
+    holder[0].mode = "second_car"
+    calls_before_new = len(calls)
+    r_new = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_new.status_code == 200 and r_new.json()["ok"] is True, r_new.text
+    assert r_new.json()["enet_ip"] == "169.254.3.11"
+    new_jobs = [c for c in calls[calls_before_new:] if c["cmd"] != "enet_discover"]
+    assert new_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in new_jobs)
+
+    # 3d. A poll that is still reading when the vehicle context changes does not record its stale result.
+    holder[0].mode = "swap_mid_read"
+    calls_before_stale = len(calls)
+    r_stale = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    # The poll stops at the next channel: only the read that was already running reached the bus.
+    assert [c["cmd"] for c in calls[calls_before_stale:]] == ["ediabas_job"]
+    assert r_stale.status_code == 409 and r_stale.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_stale.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_stale.json())
+    ei_stale = r_stale.json()["error_i18n"]
+    assert all(isinstance(ei_stale[k], str) and ei_stale[k].strip() for k in ("pl", "en", "sv"))
+    v_now = arb.last_vehicle()
+    assert v_now.get("vin") == "WBA00000000000001" and v_now.get("target_ip") == "169.254.3.13"
+    assert all(v_now.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    # A context cleared mid-read (vehicle_connect to another target) is not refilled with the old sample.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[0].mode = "clear_mid_read"
+    calls_before_cleared = len(calls)
+    r_cleared = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert [c["cmd"] for c in calls[calls_before_cleared:]] == ["ediabas_job"]
+    assert r_cleared.status_code == 409 and r_cleared.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_cleared.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_cleared.json())
+    assert arb.last_vehicle() == {}
+    # A target-only change (same VIN) during the read also refuses the old sample.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[0].mode = "retarget_mid_read"
+    calls_before_retarget = len(calls)
+    r_retarget = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert [c["cmd"] for c in calls[calls_before_retarget:]] == ["ediabas_job"]
+    assert r_retarget.status_code == 409 and r_retarget.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_retarget.text
+    # The first channel's result is discarded with the stale poll.
+    assert {"scalars", "readings"}.isdisjoint(r_retarget.json())
+    v_rt = arb.last_vehicle()
+    assert v_rt.get("vin") == "WBA00000000000000" and v_rt.get("target_ip") == "169.254.3.14"
+    assert all(v_rt.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    # 3e. With a single channel there is no next channel to stop at: the final record refuses the
+    # stale sample, so nothing is returned or recorded.
+    holder[0].mode = "clear_mid_read"
+    one_item = [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]
+    calls_before_one = len(calls)
+    r_one = client.post("/api/live/sample", json={"items": one_item})
+    assert r_one.status_code == 409 and r_one.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_one.text
+    assert {"scalars", "readings"}.isdisjoint(r_one.json())
+    assert [c["cmd"] for c in calls[calls_before_one:]] == ["ediabas_job"]
+    assert arb.last_vehicle() == {}
+    # 3f. A context change while the poll waits for the bus stops it before its first read.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    real_acquire = arb.acquire
+    retarget_on_acquire = {"armed": True}
+
+    @contextlib.contextmanager
+    def _acquire_after_retarget(*a, **kw):
+        # The change lands while the lease is being entered, after the bus wait and before the lease is
+        # handed to the poll.
+        with real_acquire(*a, **kw) as lease:
+            if retarget_on_acquire["armed"]:
+                retarget_on_acquire["armed"] = False
+                arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.15")
+            yield lease
+
+    monkeypatch.setattr(arb, "acquire", _acquire_after_retarget)
+    calls_before_acq = len(calls)
+    r_acq = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "acquire", real_acquire)
+    assert retarget_on_acquire["armed"] is False
+    assert r_acq.status_code == 409 and r_acq.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_acq.text
+    assert calls[calls_before_acq:] == []
+    assert arb.last_vehicle().get("target_ip") == "169.254.3.15"
+    # The response is built after the poll released its lease: its shield does not report that lease.
+    assert r_acq.json()["shield"]["live_polling_allowed"] is True, r_acq.json()["shield"]
+    # A real blocker that starts once the lease is released is still reported: the shield is read after
+    # the release, not reused from the poll's precheck. An offline AI tool is used so no live-bus cooldown
+    # outlasts this step.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    retarget_on_acquire["armed"] = True
+    ai_call: dict[str, str] = {}
+
+    @contextlib.contextmanager
+    def _acquire_retarget_then_ai(*a, **kw):
+        try:
+            with _acquire_after_retarget(*a, **kw) as lease:
+                yield lease
+        finally:
+            ai_call["id"] = eb.on_tool_start("ista_search_documents", {})
+
+    monkeypatch.setattr(arb, "acquire", _acquire_retarget_then_ai)
+    calls_before_ai = len(calls)
+    r_ai = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "acquire", real_acquire)
+    if "id" in ai_call:
+        eb.on_tool_end(ai_call["id"], "ista_search_documents", {}, {"ok": True})
+    assert r_ai.status_code == 409 and r_ai.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_ai.text
+    assert calls[calls_before_ai:] == []
+    assert r_ai.json()["shield"]["shield_state"] == "AI_ACTIVE", r_ai.json()["shield"]
+    assert r_ai.json()["shield"]["live_polling_allowed"] is False
+    # 3g. A context change between the request's context read and the first poll check (here while the
+    # worker client is created) stops the poll before ENET discovery.
+    arb.clear_vehicle_context()
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+
+    def _make_fake_after_clear(c):
+        arb.clear_vehicle_context()
+        return _make_fake(c)
+
+    monkeypatch.setattr(ui_mod, "IstaDotNetClient", _make_fake_after_clear)
+    client_pre = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
+    calls_before_pre = len(calls)
+    r_pre = client_pre.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "IstaDotNetClient", _make_fake)
+    assert r_pre.status_code == 409 and r_pre.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_pre.text
+    assert calls[calls_before_pre:] == []
+    assert arb.last_vehicle() == {}
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
     holder[0].mode = "ro_clean_break"
@@ -10104,28 +10295,298 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r3.json().get("bus_latched_unresolved") is not True
     assert not (arb.status().get("unresolved_operation") or {}).get("active")
 
+    # 5. A rejected responder never enters the ENET cache: in a fresh app, after the unidentified car is
+    # refused, a poll without any known vehicle discovers again instead of reusing the refused IP.
+    _FakeOwnedClient.default_mode = "no_vin"
+    client2 = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
+    arb.record_vehicle_context(reset_if_vin_missing=True)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    r5 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r5.status_code == 409 and r5.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r5.text
+    arb.record_vehicle_context(reset_if_vin_missing=True)
+    assert not arb.last_vehicle().get("vin") and not arb.last_vehicle().get("target_ip")
+    holder[-1].mode = "second_car"
+    disc_before = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    calls_before_r6 = len(calls)
+    r6 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before + 1
+    assert r6.status_code == 200 and r6.json()["ok"] is True, r6.text
+    assert r6.json()["enet_ip"] == "169.254.3.11"
+    r6_jobs = [c for c in calls[calls_before_r6:] if c["cmd"] != "enet_discover"]
+    assert r6_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in r6_jobs)
+
+    # 6. A clear while discovery is in flight refuses the poll even when the ENET cache already holds the
+    # previous target (client2 cached 169.254.3.11 in step 5): the cleared context must bypass that entry,
+    # nothing is read, and the next poll discovers again and reads only the responder it finds then.
+    arb.clear_vehicle_context()
+    holder[-1].mode = "clear_in_discover"
+    calls_before_r7 = len(calls)
+    r7 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r7.status_code == 409 and r7.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r7.text
+    assert arb.last_vehicle() == {}
+    r7_calls = calls[calls_before_r7:]
+    assert [c["cmd"] for c in r7_calls] == ["enet_discover"]
+    calls_before_r8 = len(calls)
+    r8 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r8.status_code == 200 and r8.json()["ok"] is True, r8.text
+    assert r8.json()["enet_ip"] == "169.254.3.10"
+    r8_calls = calls[calls_before_r8:]
+    assert sum(1 for c in r8_calls if c["cmd"] == "enet_discover") == 1
+    r8_jobs = [c for c in r8_calls if c["cmd"] != "enet_discover"]
+    assert r8_jobs and all(c["params"].get("remote_host") == "169.254.3.10" for c in r8_jobs)
+
+    # 7. An exception while recording the context is a failed read, not a mismatch and never a sample:
+    # during discovery nothing is read, after the channel reads nothing is recorded.
+    real_record = arb.record_vehicle_context
+    raise_on = {"phase": ""}
+
+    def _record_maybe_raise(**kw):
+        if kw.get("expect_generation") is not None:
+            phase = "final" if "rpm" in kw else "discovery"
+            if raise_on["phase"] == phase:
+                raise RuntimeError(f"record failed during {phase}")
+        return real_record(**kw)
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_maybe_raise)
+    for phase in ("discovery", "final"):
+        arb.clear_vehicle_context()
+        raise_on["phase"] = phase
+        calls_before = len(calls)
+        r_exc = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+        assert r_exc.status_code == 502 and r_exc.json()["error_code"] == "ERR_LIVE_READ_FAILED", (phase, r_exc.text)
+        assert r_exc.json()["ok"] is False and {"scalars", "readings"}.isdisjoint(r_exc.json())
+        exc_jobs = [c for c in calls[calls_before:] if c["cmd"] != "enet_discover"]
+        if phase == "discovery":
+            assert exc_jobs == []
+            assert arb.last_vehicle() == {}
+        else:
+            assert exc_jobs
+            assert all(arb.last_vehicle().get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+
+    # 8. With a configured target and an empty context there is no discovery: the final record sets the
+    # target, and the sample names the generation it was recorded under (newer than the starting one).
+    cfg_t = copy.deepcopy(cfg_u)
+    cfg_t.vehicle.default_enet_ip = "169.254.3.11"
+    _FakeOwnedClient.default_mode = "ok"
+    client4 = TestClient(ui_mod.create_ui_app(cfg_t, arbiter=arb, event_bus=eb))
+    arb.clear_vehicle_context()
+    gen_start = arb.status()["vehicle_context_generation"]
+    disc_before8 = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    r9 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r9.status_code == 200 and r9.json()["ok"] is True, r9.text
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before8
+    assert arb.last_vehicle().get("target_ip") == "169.254.3.11"
+    gen_end = arb.status()["vehicle_context_generation"]
+    assert gen_end > gen_start
+    assert r9.json()["vehicle_context_generation"] == gen_end
+    inst = r9.json()["ui_instance"]
+    assert isinstance(inst, str) and inst
+    # A clear right after the record moves the arbiter on before the response is built: the sample
+    # belongs to the previous context, so it is answered as a vehicle change without readings.
+    captured: dict[str, int] = {}
+
+    def _record_then_clear(**kw):
+        res = real_record(**kw)
+        if "rpm" in kw and kw.get("expect_generation") is not None and res is not None:
+            captured["gen"] = res
+            real_record.__self__.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_then_clear)
+    r10 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    assert r10.status_code == 409, r10.text
+    assert r10.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
+    assert not {"scalars", "readings"} & set(r10.json())
+    # The mismatch names the context the vehicle changed to, so the browser resets its samples at once.
+    assert r10.json()["ui_instance"] == inst
+    assert r10.json()["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
+    assert arb.status()["vehicle_context_generation"] > captured["gen"]
+    # The same when the context moves on while the final shield is read, after the record.
+    recorded: dict[str, bool] = {}
+    real_shield = ui_mod.check_ai_priority_shield
+
+    def _record_flag(**kw):
+        res = real_record(**kw)
+        if "rpm" in kw and res is not None:
+            recorded["done"] = True
+        return res
+
+    def _shield_then_clear(*a, **kw):
+        res = real_shield(*a, **kw)
+        if recorded.pop("done", False):
+            arb.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_flag)
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", _shield_then_clear)
+    gen_before11 = arb.status()["vehicle_context_generation"]
+    r11 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", real_shield)
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    assert r11.status_code == 409, r11.text
+    assert r11.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
+    assert not {"scalars", "readings"} & set(r11.json())
+    # The hook did clear the context: the recorded target is gone, not just a newer generation.
+    assert arb.status()["vehicle_context_generation"] > gen_before11 and arb.last_vehicle() == {}
+    # The mismatch's generation and shield come from one arbiter snapshot: the context moving on again
+    # while that shield is read does not leak into the generation the response names.
+    shield_gens: list[int] = []
+
+    def _shield_snapshot_then_clear(*a, **kw):
+        res = real_shield(*a, **kw)
+        if recorded.get("done"):
+            shield_gens.append(kw["arbiter_status"]["vehicle_context_generation"])
+            res = {**res, "test_input_generation": shield_gens[-1]}
+            arb.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_flag)
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", _shield_snapshot_then_clear)
+    r11b = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(ui_mod, "check_ai_priority_shield", real_shield)
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    recorded.clear()
+    assert r11b.status_code == 409, r11b.text
+    assert len(shield_gens) >= 2  # the final check, then the mismatch payload's shield
+    assert r11b.json()["vehicle_context_generation"] == shield_gens[-1]
+    assert r11b.json()["shield"]["test_input_generation"] == shield_gens[-1]  # the same snapshot's shield
+    assert arb.status()["vehicle_context_generation"] > shield_gens[-1]
+    # The state snapshot carries the same instance and generation; another app instance has its own id.
+    st4 = client4.get("/api/state").json()
+    assert st4["ui_instance"] == inst
+    assert st4["arbiter"]["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
+    st2 = client2.get("/api/state").json()
+    assert isinstance(st2["ui_instance"], str) and st2["ui_instance"] and st2["ui_instance"] != inst
+    # 9. A read that ends UNKNOWN always latches the bus, with the poll's VIN hint. With an unchanged
+    # context the response keeps the channel diagnostics read so far.
+    assert arb.get_unresolved_operation() is None
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[-1].mode = "unresolved"
+    calls_before12 = len(calls)
+    r12 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r12.status_code == 503, r12.text
+    d12 = r12.json()
+    assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is False, d12
+    # The latch answer names its server and current context, so the cockpit can place it.
+    assert d12["ui_instance"] == inst and d12["vehicle_context_generation"] == arb.status()["vehicle_context_generation"], d12
+    assert d12["scalars"]["rpm"]["value"] == 1515.0 and d12["readings"]["rpm"]["ok"] is True, d12
+    # The failed channel keeps its diagnostic, so the operator sees why the bus latched.
+    spd12 = d12["readings"]["vehicle_speed"]
+    assert spd12["execution_state"] == "UNKNOWN" and spd12["process_left_running"] is True, spd12
+    # The UNKNOWN channel is the last job sent: no later channel is read.
+    sport_items = ui_mod.UI_GAUGE_PRESETS["cockpit_sport_gauges"]["items"]
+    expected_jobs = [("ediabas_job", it["sgbd"], it["job"], it["args"]) for it in sport_items[:2]]
+    # Pinned independently of the preset: the fake answers RPM by its arguments, not by its module.
+    assert [(it["label"], it["sgbd"]) for it in sport_items[:2]] == [("rpm", "g_motor"), ("vehicle_speed", "g_dsc")]
+
+    def _jobs(since: int) -> list[tuple[str, str, str, str]]:
+        return [(c["cmd"], c["params"].get("sgbd"), c["params"].get("job"), c["params"].get("args")) for c in calls[since:]]
+
+    assert _jobs(calls_before12) == expected_jobs
+    latch = arb.get_unresolved_operation()
+    assert latch and latch.get("active") is True and latch["vin"] == "WBA00000000000000", latch
+    # The fake worker leaves no process behind: the latch is cleared without asking the OS.
+    import bmw_ai_bridge.arbiter as _arb_mod9
+    monkeypatch.setattr(_arb_mod9, "_has_orphaned_process_by_name", lambda _img, **_kw: False)
+    assert arb.clear_unresolved_operation(operator_verified_ecu_state=True)["ok"] is True
+    # If the context moved on during that read, the readings so far (including the successful RPM read)
+    # belong to the old context and are not returned; the latch still names the poll's VIN hint.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[-1].mode = "clear_then_unresolved"
+    calls_before13 = len(calls)
+    r13 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert _jobs(calls_before13) == expected_jobs
+    assert r13.status_code == 503, r13.text
+    d13 = r13.json()
+    assert d13["bus_latched_unresolved"] is True and d13["vehicle_context_changed"] is True, d13
+    assert d13["readings"] == {} and d13["scalars"] == {}, d13
+    # The reported generation is the current one, not the one the poll started with.
+    assert d13["ui_instance"] == inst and d13["vehicle_context_generation"] == arb.status()["vehicle_context_generation"], d13
+    assert d13["vehicle_context_generation"] > d12["vehicle_context_generation"], d13
+    latch = arb.get_unresolved_operation()
+    assert latch and latch.get("active") is True and latch["operation"].startswith("ui_live_"), latch
+    assert latch["vin"] == "WBA00000000000000" and arb.last_vehicle() == {}, latch
 
 
+def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(tmp_path):
+    """The context generation changes with the transport family and on an update that raises."""
+    from bmw_ai_bridge.arbiter import VehicleBusArbiter
 
+    arb = VehicleBusArbiter(mutex_name=f"Local\\TestCtxGen_{tmp_path.name}", state_file=tmp_path / "bus_state.json")
 
+    # A VIN acquired by an empty context (no target or interface) is an identity change: a reader holding
+    # the empty context's generation cannot record under the new VIN.
+    arb.clear_vehicle_context()
+    gen_empty = arb.vehicle_context_generation()
+    gen_vin = arb.record_vehicle_context(vin="WBA00000000000000")
+    assert isinstance(gen_vin, int) and gen_vin > gen_empty
+    before = arb.last_vehicle()
+    assert arb.record_vehicle_context(vin="WBA00000000000000", rpm=0.0, expect_generation=gen_empty) is None
+    # The rejected reader left no telemetry (no false engine-off) on the newly identified vehicle.
+    assert arb.last_vehicle() == before and "rpm" not in before and arb.vehicle_context_generation() == gen_vin
 
+    # Same VIN, no target on either side: only the transport family changes (ENET -> D-CAN).
+    gen_enet = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    assert isinstance(gen_enet, int)
+    # An alias of the same transport family keeps the generation.
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ETHERNET", expect_generation=gen_enet) == gen_enet
+    gen_dcan = arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert gen_dcan != gen_enet
+    assert arb.vehicle_context_generation() == gen_dcan
 
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
+    assert arb.last_vehicle().get("interface") == "DCAN"
 
+    # Same VIN on another target or transport: the previous connection's readings are not carried over.
+    arb.record_vehicle_context(
+        vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.10",
+        voltage_v=12.6, rpm=0.0, vehicle_speed_kmh=0.0, gear_position="P",
+    )
+    assert arb.last_vehicle().get("gear_position") == "P"
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11")
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.11"
+    assert all(
+        arb.last_vehicle().get(k) is None
+        for k in ("voltage_v", "rpm", "vehicle_speed_kmh", "gear_position", "gear_updated_mono", "gear_source")
+    )
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11", voltage_v=12.6, rpm=0.0)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert all(arb.last_vehicle().get(k) is None for k in ("voltage_v", "rpm"))
+    # The same target keeps them.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", voltage_v=12.6)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert arb.last_vehicle().get("voltage_v") == 12.6
+    # A newly discovered target (none before) is a new connection too.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", target_ip="169.254.4.12")
+    assert arb.last_vehicle().get("voltage_v") is None
+    # An omitted target or interface keeps the current connection and its readings.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN", target_ip="169.254.4.12", voltage_v=12.4)
+    arb.record_vehicle_context(vin="WBA00000000000000")
+    assert arb.last_vehicle().get("voltage_v") == 12.4
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.12"
 
+    # An update that changes the VIN and then raises still invalidates the saved generation.
+    gen_before = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    with pytest.raises(OverflowError):
+        arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", rpm=0.0, rpm_measured_mono=10**400)
+    assert arb.status()["vehicle_context_generation"] != gen_before
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", rpm=1.0, expect_generation=gen_before) is None
+    assert arb.last_vehicle().get("vin") == "WBA00000000000001"
+    assert arb.last_vehicle().get("rpm") != 1.0
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+    # Same VIN, another target, and the update raises before the target is written: a reader holding
+    # the old generation is still refused, and the old connection's readings are gone.
+    arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.4.20", voltage_v=12.5)
+    gen_old_target = arb.status()["vehicle_context_generation"]
+    with pytest.raises(OverflowError):
+        arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.4.21", voltage_v=10**400)
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.20"
+    assert arb.last_vehicle().get("voltage_v") is None
+    assert arb.status()["vehicle_context_generation"] != gen_old_target
+    assert arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", voltage_v=12.9, expect_generation=gen_old_target) is None
+    assert arb.last_vehicle().get("voltage_v") is None
 
 
 def test_ui_narration_has_all_three_languages() -> None:
@@ -10255,11 +10716,740 @@ def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
     onerror = onerror[: onerror.index("};")]
     assert "state.sseLost = true" in onerror
     assert "applyStateSnapshot(state.latest)" in onerror
-    assert "const st = state.sseLost ? staleView(raw) : raw;" in app_js
-    stale = app_js[app_js.index("function staleView"):app_js.index("function applyStateSnapshot")]
+    assert "const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;" in app_js
+    # While SSE is down a snapshot from another or retired instance, or an older generation, is still behind.
+    assert "liveContextBehind(raw.ui_instance, rawGen)" in app_js
+    stale = app_js[app_js.index("function staleView"):].split("\n  }\n", 1)[0]
     assert "voltage_v: null, rpm: null, vehicle_speed_kmh: null" in stale
     assert 'shield_state: "UNKNOWN"' in stale and "arbiter: {}" in stale
     # An empty arbiter must not read as closed, clear or "no latch".
     assert 'arb.external_bus_state?.state || "clear"' not in app_js
     assert 'typeof arb.esys_server_connection_open !== "boolean" ? "–"' in app_js
     assert '"unresolved_operation" in arb ? L("Brak", "None", "Ingen") : "–"' in app_js
+
+
+def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
+    """R-18: quick gauge preset names and gauge status texts exist in PL, EN and SV."""
+    from bmw_ai_bridge.ui_server import UI_GAUGE_PRESETS
+
+    for key, preset in UI_GAUGE_PRESETS.items():
+        for field in ("name_i18n", "description_i18n"):
+            texts = preset.get(field)
+            assert isinstance(texts, dict) and set(texts) == {"pl", "en", "sv"}, (key, field)
+            assert all(isinstance(t, str) and t.strip() for t in texts.values()), (key, field)
+        assert preset["name_i18n"]["pl"] == preset["name"], key
+    assert "Prędkość" not in UI_GAUGE_PRESETS["cockpit_sport_gauges"]["name_i18n"]["en"]
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    def js_function(name: str) -> str:
+        # Body of a top-level function inside the app.js IIFE (ends at the first two-space-indented "}").
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0]
+
+    # A language switch relabels every preset option in place, so the selected key is kept.
+    lang = js_function("applyUiLang")
+    assert '$$("#gauge-preset option[data-group]").forEach((opt) => {' in lang
+    assert "opt.textContent = presetOptionLabel(opt.value, v);" in lang
+    # No rebuild of the select and no change of the selected preset on a language switch.
+    assert "loadTelemetryPresets(" not in lang
+    assert not re.search(r"gauge-preset[^;]*\.(innerHTML|value|selectedIndex)\s*=(?!=)", lang)
+    label = js_function("presetOptionLabel")
+    assert "v.name_i18n?.[state.lang] || v.name" in label
+
+    # Each zone has its own translated label; the upper and lower warnings both map to "warn".
+    status = js_function("instStatusText")
+    assert 'if (st === "high") return L("WYSOKIE", "HIGH", "HÖG");' in status
+    assert 'if (st === "warn") return L("UWAGA", "WARNING", "VARNING");' in status
+    assert 'if (st === "low") return L("NISKIE", "LOW", "LÅG");' in status
+    update = js_function("updateInstrument")
+    assert 'n >= cfg.warn) { zone = "zone-warn"; st = "warn"; }' in update
+    assert 'n <= cfg.warnLow) { zone = "zone-warn"; st = "warn"; }' in update
+    assert '"WYSOKIE"' not in update and '"UWAGA"' not in update and '"NISKIE"' not in update
+    # A missing reading clears the stored zone, so a relabel cannot bring back "OK".
+    missing = update[update.index("if (val == null"):]
+    missing = missing[:missing.index("return;")]
+    assert 'numEl.textContent = "–";' in missing
+    assert 'stEl.dataset.st = ""; stEl.textContent = "–";' in missing
+    # A valid reading stores its zone, which a language switch relabels.
+    assert "stEl.dataset.st = st; stEl.textContent = instStatusText(st);" in update
+    # A language switch relabels the built gauges in place: no reading is stored or replayed.
+    assert "instLast" not in app_js
+    init = js_function("initInstruments")
+    assert "stEl.textContent = instStatusText(stEl.dataset.st" in init
+    relabel = init[init.index("if (labelEl && stEl)"):init.index("el.innerHTML")]
+    assert "instStatusText(stEl.dataset.st" in relabel and "return;" in relabel
+    lang = js_function("applyUiLang")
+    assert lang.index("state.lang = eff;") < lang.index("initInstruments();")
+    # Starting a source (demo, live, another vehicle) and stopping the simulation clear the gauges.
+    clear = "Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));"
+    reset = js_function("resetTelemetryBuffer")
+    assert reset.index(clear) < reset.index("if (force ||")
+    assert clear in js_function("stopDemoMode")
+    assert 'resetTelemetryBuffer("demo");' in js_function("toggleDemoMode")
+    assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
+    snapshot = js_function("applyStateSnapshot")
+    assert 'resetTelemetryBuffer("live", true);' in snapshot
+    # Idle gauges never show readings stored before a bus latch.
+    latched = 'const latched = Boolean(state.liveLatch) || shState === "UNRESOLVED_LATCH" || Boolean(arb.unresolved_operation?.active);'
+    assert latched in snapshot and "const idle = latched ? {} : vctx;" in snapshot
+    # The idle guard itself does not depend on the latch, so a latch always reaches the clearing calls.
+    guard = "if (!state.demoTimer && !state.pollingActive) {"
+    assert snapshot.count(guard) == 1
+    assert re.sub(r"\s+", " ", snapshot[snapshot.index(guard):snapshot.index(latched)]) == guard + " "
+    idle_block = snapshot[snapshot.index(latched):snapshot.index("renderSafetyView(")]
+    for gauge, field in (("inst-volt", "voltage_v"), ("inst-rpm", "rpm"), ("inst-speed", "vehicle_speed_kmh")):
+        assert f'updateInstrument("{gauge}", idle.{field} ?? null' in idle_block
+    assert "vctx." not in idle_block
+    # Live telemetry belongs to one vehicle context (server instance + arbiter context generation). A
+    # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
+    # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
+    # generation. A snapshot for the same or an older context, or a language switch, never resets.
+    assert "const ctxChange = classifySnapshot(raw, fresh);" in snapshot
+    assert "applyStateSnapshot(parsed, true);" in js_function("onSseState")
+    poll_fn = js_function("pollLiveOnce")
+    assert "noteSeenInstance(data.ui_instance, data.vehicle_context_generation);" in poll_fn
+    assert "!state.liveCtxAwaitFresh && state.latest?.shield" in poll_fn
+    assert "ai_active: false, current_tool: \"\", pending_plan_hash_prefix: \"\"" in js_function("behindView")
+    assert 'const behind = ctxChange === "stale" || ctxChange === "pending";' in snapshot
+    assert "noteLiveContext(raw.ui_instance, rawGen)" in js_function("classifySnapshot")
+    # A snapshot behind the context already shown is not cached, and its vehicle, telemetry, bus lock and
+    # shield are shown as unknown, so newer gauges are never labelled with the previous vehicle.
+    assert "if (!behind) state.latest = raw;" in snapshot
+    assert snapshot.index("if (!behind) state.latest = raw;") < snapshot.index("behindView(raw)") < snapshot.index("$(\"#top-vin\")")
+    behind_fn = js_function("behindView")
+    assert 'shield_state: "UNKNOWN"' in behind_fn and "vehicle_context: {}" in behind_fn and "arbiter: {}" in behind_fn
+    assert 'vin: ""' in behind_fn
+    # Safety settings from a snapshot behind the context (possibly a retired server) are unknown, not reused.
+    assert "safety_config: {}" in behind_fn
+    # Old ECU results are not shown as verified for the context shown.
+    assert "last_health_snapshot: null" in behind_fn and 'target_ecu: ""' in behind_fn
+    # Nor is the connection, and a behind snapshot leaves the pause banner as it is.
+    assert '$("#top-iface").textContent = behind ? na :' in snapshot
+    banner = snapshot[snapshot.index("// AI-Priority Yield banner"):]
+    # The behind block heads one else-if chain: a behind snapshot can neither pause nor resume.
+    chain = re.sub(r"//[^\n]*", "", banner)
+    chain = re.sub(r"\s+", " ", chain)
+    assert "if (behind) { } else if (state.pollingActive && !shield.live_polling_allowed) { showPollingPause(shield); } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {" in chain
+    # A visible pause reason is relabelled on a language switch, independent of the cached snapshot.
+    assert "state.pauseReason = shieldOrText;" in js_function("showPollingPause")
+    assert 'if (state.pollingYielded && !$("#yield-banner").classList.contains("hidden")) showPollingPause(state.pauseReason);' in js_function("applyUiLang")
+    # A forced reset also clears the raw readings of the previous source or vehicle.
+    reset_fn = js_function("resetTelemetryBuffer")
+    force_block = reset_fn[reset_fn.index("if (force ||"):]
+    assert '$("#raw-readings-grid").innerHTML = state.liveLatch' in force_block
+    assert 'data-i18n="empty_telemetry"' in js_function("emptyTelemetryHtml")
+    # A latch notice survives a later forced reset until polling is started again.
+    start_fn = js_function("startLivePolling")
+    # Restarting replaces the latch notice on screen too, even when the mode stays "live".
+    assert start_fn.index("const hadLatch = Boolean(state.liveLatch);") < start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch || $('#raw-readings-grid [data-i18n=\"empty_telemetry\"]')) {")
+    restart_latch = start_fn[start_fn.index("if (hadLatch || "):]
+    assert "emptyTelemetryHtml" not in restart_latch
+    assert '$("#raw-readings-grid").innerHTML = liveWaitHtml();' in restart_latch
+    assert 'data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}' in js_function("liveWaitHtml")
+    # Stop replaces only that wait message with the idle hint.
+    assert 'if ($("#raw-readings-grid [data-live-wait]")) $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();' in js_function("stopLivePolling")
+    latch_fn = js_function("showLiveLatch")
+    assert "stopLivePolling();" in latch_fn
+    # Only the message is kept, so a later reset renders it in the language selected then.
+    assert "state.liveLatch = { error: data.error, error_i18n: data.error_i18n };" in latch_fn
+    assert '$("#raw-readings-grid").innerHTML = liveErrorHtml(state.liveLatch);' in latch_fn
+    assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
+    assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
+    assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
+    assert snapshot.count("restartLivePolling()") == 1
+    assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
+    # The VIN restart counts only within the context the previous VIN was seen in.
+    assert "state.lastLiveVinCtx === ctxKey" in snapshot
+    # A context-free response (yield or error) that arrives after the context changed is ignored, while
+    # a latched bus still stops polling.
+    poll_src = js_function("pollLiveOnce")
+    unver = poll_src[poll_src.index('if (respCtx === "unknown" && dispatchCtx !=='):]
+    unver = unver[:unver.index("\n      }\n")]
+    # Only the latch stops polling here; an ordinary late yield or error leaves the new context alone.
+    latch_if = unver[unver.index("if (data.bus_latched_unresolved) {"):]
+    assert "showLiveLatch(data);" in latch_if[:latch_if.index("}")]
+    assert "stopLivePolling" not in unver and "return;" in unver
+    assert poll_src.index("const dispatchCtx =") < poll_src.index('await fetchJson("/api/live/sample"')
+    assert poll_src.index('if (respCtx === "unknown" && dispatchCtx !==') < poll_src.index("ERR_AI_PRIORITY_YIELD")
+    # Stop and restart share one cancellation: timer, abort and generation bump.
+    cancel = js_function("cancelLivePoll")
+    assert "clearTimeout(state.pollingTimer);" in cancel
+    assert "state.pollingAbort.abort()" in cancel
+    assert "state.pollingGen = (state.pollingGen || 0) + 1;" in cancel
+    assert "cancelLivePoll();" in js_function("stopLivePolling")
+    restart = js_function("restartLivePolling")
+    # The old request is cancelled before the replacement poll installs its own controller.
+    assert restart.index("cancelLivePoll();") < restart.index("pollLiveOnce(state.pollingGen);")
+    assert "setMode(" not in restart and "switchTab(" not in restart  # the operator's view is kept
+    # A response that arrives for an older generation is discarded before it reaches the gauges.
+    poll = js_function("pollLiveOnce")
+    guard = "if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;"
+    assert poll.index('await fetchJson("/api/live/sample"') < poll.index(guard) < poll.index("pushTelemetryPoint(")
+    # A sample from an older vehicle context than the one shown is dropped before any branch draws it,
+    # and a newer context clears the previous telemetry before the sample is drawn. The context comes
+    # from the response's own fields.
+    resp_ctx = "const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);"
+    stale_ctx = 'if (respCtx === "stale") {'
+    new_ctx = 'if (respCtx === "new") {'
+    assert poll.index(guard) < poll.index(resp_ctx) < poll.index(stale_ctx) < poll.index(new_ctx)
+    new_branch = poll[poll.index(new_ctx):]
+    new_branch = new_branch[:new_branch.index("\n      }\n")]
+    # The previous telemetry is cleared and the cached (now older) snapshot is redrawn as unknown.
+    assert new_branch.index('resetTelemetryBuffer("live", true);') < new_branch.index("applyStateSnapshot(state.latest);")
+    assert poll.index(new_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
+    # The guard also comes before the yield and error branches, so an old response cannot change the
+    # banner or clear a newer reading.
+    assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")
+    # A translated server error is rendered so that a language switch relabels it.
+    failed = poll[poll.index("if (!data.ok)"):]
+    failed = failed[:failed.index("return;")]
+    assert 'if (data.bus_latched_unresolved) showLiveLatch(data);\n        else $("#raw-readings-grid").innerHTML = liveErrorHtml(data);' in failed
+    assert "stopLivePolling" not in failed
+    err_fn = js_function("liveErrorHtml")
+    assert "const ei = data.error_i18n;" in err_fn
+    assert "Lspan(ei.pl, ei.en, ei.sv)" in err_fn
+    assert 'typeof t === "string" && t.trim()' in err_fn
+    assert "${errHtml}" in err_fn
+    # A latch reported after the context changed still says why polling stopped, without readings.
+    unknown_branch = poll[poll.index('if (respCtx === "unknown"'):poll.index('if (respCtx === "new")')]
+    assert "showLiveLatch(data);" in unknown_branch
+    # The latch notice is localized by the server, so liveErrorHtml relabels it on a language switch.
+    # (The 503 payload's PL/EN/SV text is checked in test_wave14_zero_write_ui_cockpit_and_ai_shield.)
+    # A response from another instance cannot switch instances if a switch happened while it was in flight.
+    late = "&& dispatchInstance !== state.liveCtxInstance) {"
+    assert late in poll and poll.index(late) < poll.index(resp_ctx)
+    # The instance is captured before the request, not after the response arrived.
+    assert poll.index("const dispatchInstance = state.liveCtxInstance;") < poll.index('await fetchJson("/api/live/sample"')
+    # A gauge with no reading yet shows "–", not "OK" or 0.
+    assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
+    assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
+    # Auto-Follow goes through autoFollowFor/dispatchAutoFollow with the snapshot's context change
+    # (behaviour tested in test_ui_auto_follow_and_bootstrap_behaviour and test_ui_instance_confirmation_behaviour).
+    assert "autoFollowFor(ctxChange, ai.last_auto_follow);" in snapshot
+    # The node harness supplies its own state: the production initializer must start the watermark at -Infinity.
+    assert "    autoFollowSuppressedTs: -Infinity," in app_js
+    assert "renderAutoFollow(" not in snapshot
+    # The bootstrap context is captured before the request and compared after the response.
+    boot = js_function("boot")
+    assert boot.index("const ctxAtDispatch = liveCtxKey();") < boot.index('const initial = await fetchJson("/api/state");') < boot.index("if (!bootstrapSuperseded(ctxAtDispatch, initial)) applyStateSnapshot(initial);")
+    assert boot.count("applyStateSnapshot(") == 1
+    # Before any snapshot the DME lock is unknown (warning), never shown as protected or unlocked.
+    index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
+    assert '<span class="tag tag-warn mono" id="hero-dme-lock" data-i18n="dme_unknown">DME: status nieznany</span>' in index_html
+    assert "dme_protected" not in app_js
+    # Every language says "unknown" before a snapshot, so a language switch cannot claim protection.
+    # Each locale's own block carries its own label (a swap between locales fails).
+    i18n_start = app_js.index("const UI_I18N = {")
+    blocks = {
+        lang: app_js[app_js.index(f"\n    {lang}: {{", i18n_start):].split("\n    },", 1)[0] for lang in ("pl", "en", "sv")
+    }
+    expected_dme = {"pl": "DME: status nieznany", "en": "DME: status unknown", "sv": "DME: status okänd"}
+    for lang, label in expected_dme.items():
+        # Anchored to a live property line, so a commented-out label does not count.
+        assert re.search(rf'^ {{6}}dme_unknown: "{re.escape(label)}",$', blocks[lang], re.MULTILINE), lang
+    assert app_js.count("dme_unknown:") == 3
+
+def test_ui_live_context_tracker_behaviour() -> None:
+    """noteLiveContext in app.js, run in node: generations, replays, restarts and unconfirmed instances."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the live context tracker behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    note_fn = app_js[app_js.index("function noteLiveContext("):].split("\n  }\n", 1)[0] + "\n  }"
+    behind_fn = app_js[app_js.index("function liveContextBehind("):].split("\n  }\n", 1)[0] + "\n  }"
+    script = (
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxPending: false };\n"
+        "let confirms = 0;\n function requestInstanceConfirm() { confirms++; }\n" + note_fn + "\n" + behind_fn + "\n"
+        "const r = [];\n"
+        "r.push(noteLiveContext('a', undefined));\n"  # unknown
+        "r.push(noteLiveContext('a', 3));\n"  # first
+        "r.push(noteLiveContext('a', 3));\n"  # same (replayed snapshot)
+        "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
+        "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
+        "r.push(state.liveCtxGen, confirms);\n"  # the older generation did not roll back; nothing to confirm
+        "r.push(noteLiveContext('b', 1));\n"  # pending: another instance is not adopted unconfirmed ...
+        "r.push(confirms, state.liveCtxInstance, state.liveCtxGen);\n"  # ... but /api/state is asked; still a at 4
+        # Until confirmed, even the cached snapshot of a (a redraw) and a's samples are unknown.
+        "r.push(noteLiveContext('a', 4), noteLiveContext('a', undefined));\n"
+        "r.push(noteLiveContext('b', 1, true));\n"  # new: /api/state confirmed b (a restarted server counts from zero)
+        "r.push(noteLiveContext('b', 1));\n"  # same
+        "r.push(noteLiveContext('a', 9));\n"  # pending: the replaced instance, even with a higher counter
+        # The confirmation answer comes from b (the running server): b stays, and its samples are accepted again.
+        "r.push(noteLiveContext('b', 1, true), noteLiveContext('b', 1), state.liveCtxInstance);\n"
+        # A delayed first event from another instance c after b was adopted: b stays current once confirmed.
+        "r.push(noteLiveContext('c', 0), noteLiveContext('b', 1, true), noteLiveContext('b', 1), state.liveCtxInstance);\n"
+        # An instance replaced by mistake is adopted again once /api/state names it: no lifetime lockout.
+        "r.push(noteLiveContext('a', 2, true), noteLiveContext('a', 2));\n"
+        "r.push(liveContextBehind('b', 9), liveContextBehind('a', 1), liveContextBehind('a', 2), liveContextBehind('c', 5));\n"  # read-only check while SSE is down
+        "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # unchanged by the check
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [
+        "unknown", "first", "same", "new", "stale", 4, 0,
+        "pending", 1, "a", 4,
+        "pending", "pending",
+        "new", "same", "pending",
+        "same", "same", "b",
+        "pending", "same", "same", "b",
+        "new", "same",
+        True, True, False, True, "a", 2,
+    ]
+
+
+def test_ui_instance_confirmation_behaviour() -> None:
+    """Server instance confirmation in app.js, run in node with the production SSE handler, a deferred
+    /api/state, fake timers and instrument spies."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: server instance confirmation is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    init = app_js[app_js.index("    liveCtxGen: null,"):app_js.index("    liveCtxSeenDuring: null,") + len("    liveCtxSeenDuring: null,")]
+    prod = ["classifySnapshot", "noteLiveContext", "liveContextBehind", "maskLiveGauges", "scheduleConfirmRetry",
+            "requestInstanceConfirm", "onSseState", "autoFollowFor", "dispatchAutoFollow", "noteSeenInstance"]
+    # pollLiveOnce up to the point where an accepted sample is drawn (the drawing is replaced by a marker).
+    poll = "async " + fn("pollLiveOnce")
+    cut = poll.index('      if (data.error_code === "ERR_AI_PRIORITY_YIELD") {')
+    poll = poll[:cut] + "      drawn.push(data.tag);\n    } finally { state.pollingInFlight = false; }\n  }"
+    script = (
+        "const state = {\n" + init + "\n sseLost: false, latest: null, demoTimer: null, liveLatch: null, pollingActive: true,"
+        " telemetryMode: 'live', lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity,"
+        " pollingGen: 1, pollingInFlight: false, pollingInFlightGen: 0, pollingAbort: null };\n"
+        "const reqs = [];\n"
+        "const samples = [];\n"
+        "function fetchJson(url, opts) { if (url === '/api/live/sample') return new Promise((res) => samples.push(res));"
+        " if (url !== '/api/state') throw new Error(url); return new Promise((res) => reqs.push({ opts, res })); }\n"
+        "const latches = []; function showLiveLatch(d) { latches.push(d.tag); }\n"
+        "const pauses = []; function showPollingPause(sh) { pauses.push(sh); }\n"
+        "let tid = 0; const timers = new Map();\n"
+        "function setTimeout(f, ms) { tid += 1; timers.set(tid, { f, ms }); return tid; }\n"
+        "function clearTimeout(id) { timers.delete(id); }\n"
+        "function fire(ms) { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.f(); } }\n"
+        "const grid = { innerHTML: 'sample' }; const preset = { value: 'p' };\n"
+        "const $ = (sel) => (sel === '#raw-readings-grid' ? grid : sel === '#gauge-preset' ? preset : null);\n"
+        "const volt = []; function updateInstrument(id, v) { if (id === 'inst-volt') volt.push(v); }\n"
+        "function liveWaitHtml() { return 'wait'; }\n function emptyTelemetryHtml() { return 'empty'; }\n"
+        "const resets = []; function resetTelemetryBuffer(mode, force) { resets.push([mode, force]); }\n"
+        "const rendered = []; const chk = { checked: true }; function renderAutoFollow(af) { rendered.push(af.ts); }\n"
+        "const shown = [];\n"
+        # Rendering reduced to what is shown: the classification, Auto-Follow and the cache rule.
+        "function applyStateSnapshot(raw, fresh) { const c = classifySnapshot(raw, fresh); shown.push([raw.tag, c]);"
+        " autoFollowFor(c, raw.af); if (c !== 'stale' && c !== 'pending') state.latest = raw; }\n"
+        "const snap = (inst, gen, tag, af) => ({ ok: true, ui_instance: inst, arbiter: { vehicle_context_generation: gen }, tag, af });\n"
+        + "\n".join(fn(n).replace("$(\"#chk-autofollow\")", "chk") for n in prod) + "\n"
+        "const drawn = [];\n" + poll + "\n"
+        "const tick = () => new Promise((res) => process.nextTick(res));\n"
+        "(async () => {\n"
+        "  const r = {};\n"
+        "  onSseState(snap('a', 1, 'a1'));\n"
+        # A sample from restarted server b arrives first: gauges and the cached safety view become unknown.
+        "  r.sample = noteLiveContext('b', 0);\n"
+        "  r.mask = [volt.length > 0 && volt[volt.length - 1] === null, grid.innerHTML, reqs.length];\n"
+        "  onSseState(snap('b', 0, 'b0', { ts: 50, type: 'health_report' }));\n"  # pending: no second request
+        # Two samples are requested before the confirmation and answered after it.
+        "  const p1 = pollLiveOnce(1); await tick(); state.pollingInFlight = false; const p2 = pollLiveOnce(1); await tick();\n"
+        "  r.pendingAf = [rendered.length, state.autoFollowSuppressedTs === -Infinity, reqs.length];\n"
+        # The answer confirms b without rendering its body; the old cache stays masked until fresh SSE.
+        "  reqs[0].res(snap('b', 0, 'get-b'));\n await tick();\n"
+        "  samples[0]({ ok: true, ui_instance: 'b', vehicle_context_generation: 0, tag: 'pre' });\n"
+        "  samples[1]({ ok: false, ui_instance: 'b', bus_latched_unresolved: true, tag: 'pre-latch' });\n"
+        "  await p1; await p2;\n r.preSamples = [drawn.slice(), latches.slice()];\n"
+        "  const p3 = pollLiveOnce(1); await tick();\n"
+        "  samples[2]({ ok: true, ui_instance: 'b', vehicle_context_generation: 0, tag: 'post' });\n await p3;\n"
+        "  r.postSample = drawn.slice();\n"
+        "  r.adopt = [state.liveCtxInstance, state.liveCtxPending, state.latest.tag, resets.slice(), state.liveCtxEpoch];\n"
+        # Until a fresh event from b arrives, a cached redraw (a language switch) stays unknown.
+        "  applyStateSnapshot(state.latest);\n"
+        "  onSseState(snap('b', 0, 'b0-next', { ts: 50, type: 'health_report' }));\n"  # current: shown once
+        "  onSseState(snap('b', 0, 'b0-again', { ts: 50, type: 'health_report' }));\n"
+        "  r.af = rendered.slice();\n"
+        # Timeout aborts; a failure schedules one retry, cancelled by an earlier successful attempt.
+        "  onSseState(snap('c', 0, 'c0'));\n fire(5000);\n r.aborted = reqs[1].opts.signal.aborted;\n"
+        "  reqs[1].res({ ok: false });\n await tick();\n"
+        "  r.retryAfterFail = [...timers.values()].filter((t) => t.ms === 2000).length;\n"
+        "  noteLiveContext('c', 0);\n"  # a sample starts the next attempt before the retry fires
+        "  r.retryQueued = [...timers.values()].filter((t) => t.ms === 2000).length;\n"  # the queued retry was cancelled
+        "  reqs[2].res(snap('b', 0, 'get-b2'));\n await tick();\n"
+        "  applyStateSnapshot(state.latest);\n"  # reconfirmed same instance and generation: still unknown
+        "  fire(2000);\n r.retry = [reqs.length, state.liveCtxPending, state.liveCtxInstance];\n"
+        # A latch message stays while masking. An answer contradicted by another instance's event is asked again.
+        "  state.liveLatch = { error: 'x' }; grid.innerHTML = 'LATCH';\n"
+        "  onSseState(snap('e', 0, 'e0'));\n onSseState(snap('f', 0, 'f0'));\n"
+        "  reqs[3].res(snap('e', 0, 'get-e'));\n await tick();\n"
+        "  r.contradicted = [state.liveCtxInstance, state.liveCtxPending, grid.innerHTML];\n"
+        "  fire(0);\n reqs[4].res(snap('f', 3, 'get-f'));\n await tick();\n"
+        "  r.f = [state.liveCtxInstance, state.liveCtxGen];\n"
+        "  onSseState(snap('f', 2, 'f2-old', { ts: 60, type: 'health_report' }));\n"  # streamed before the answer's generation: behind
+        "  r.staleAf = [rendered.slice(), state.autoFollowSuppressedTs];\n"
+        "  onSseState(snap('f', 3, 'f3', { ts: 60, type: 'health_report' }));\n"  # current, but the result was seen behind
+        "  r.staleAfReplay = rendered.slice();\n"
+        # A confirmation contradicted by a sample (not an event) from another instance is asked again.
+        # Order: an event from h starts a confirmation, a poll reaches i, then a buffered event from h.
+        "  const ps = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('h', 0, 'h0'));\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'i', vehicle_context_generation: 0, tag: 'from-i' });\n await ps;\n"
+        "  onSseState(snap('h', 0, 'h0-buffered'));\n"
+        "  reqs[5].res(snap('h', 0, 'get-h'));\n await tick();\n"
+        "  r.sampleContradicted = [state.liveCtxInstance, state.liveCtxPending, drawn.includes('from-i')];\n"
+        # While i is being confirmed a poll is dispatched; it returns after the confirmation with a newer
+        # generation from i (its own discovery): no reading, but the older context is retired.
+        "  fire(0);\n const pg = pollLiveOnce(1); await tick();\n"
+        "  reqs[6].res(snap('i', 0, 'get-i'));\n await tick();\n"
+        "  onSseState(snap('i', 0, 'i0-cur'));\n"  # a fresh event at generation 0 arrives first: current
+        "  const resetsBefore = resets.length;\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'i', vehicle_context_generation: 1, tag: 'i-gen1' });\n await pg;\n"
+        "  r.genAdvance = [state.liveCtxGen, resets.slice(resetsBefore), drawn.includes('i-gen1')];\n"
+        "  onSseState(snap('i', 0, 'i0-old'));\n"  # queued event of the retired generation: behind
+        "  onSseState(snap('i', 1, 'i0'));\n"
+        # An incomplete answer is retried; with the stream down a confirmed restart is still adopted.
+        "  onSseState(snap('g', 0, 'g0'));\n reqs[7].res({ ok: true, ui_instance: 'g' });\n await tick();\n"
+        "  r.incomplete = [state.liveCtxInstance, state.liveCtxPending];\n"
+        # With the stream down, a plain snapshot adopts nothing; a confirmed restart is still adopted.
+        "  state.sseLost = true;\n applyStateSnapshot(snap('g', 5, 'g5-plain'));\n"
+        "  r.sseLostPlain = [state.liveCtxInstance, state.liveCtxGen, state.liveCtxPending];\n"
+        "  fire(2000);\n reqs[8].res(snap('g', 0, 'get-g'));\n await tick();\n"
+        "  r.sseLost = [state.liveCtxInstance, state.liveCtxPending, reqs.length];\n"
+        "  applyStateSnapshot(snap('g', 0, 'g0-cached'));\n"
+        # The desk simulation keeps its instruments.
+        "  const n = volt.length; state.demoTimer = 1; maskLiveGauges(); r.demo = volt.length - n;\n"
+        "  state.liveLatch = null; state.demoTimer = null; state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; maskLiveGauges();\n"
+        "  r.demoStopped = [volt.length - n, grid.innerHTML];\n"
+        # A poll that reaches another instance k after j's confirmation completed starts a new
+        # confirmation; a buffered event from j then stays unknown.
+        "  state.sseLost = false; state.liveLatch = null; state.telemetryMode = 'live';\n"
+        "  onSseState(snap('j', 0, 'j0'));\n const pj = pollLiveOnce(1); await tick();\n"
+        "  reqs[reqs.length - 1].res(snap('j', 0, 'get-j'));\n await tick();\n"
+        "  onSseState(snap('j', 0, 'j0-fresh'));\n"
+        "  r.jVisible = [shown[shown.length - 1], state.liveCtxAwaitFresh];\n"
+        "  const nReq = reqs.length;\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'from-k' });\n await pj;\n"
+        "  r.jRetired = shown[shown.length - 1];\n"
+        "  onSseState(snap('j', 0, 'j0-buffered'));\n"
+        "  r.lateConflict = [state.liveCtxPending, reqs.length - nReq, shown[shown.length - 1], drawn.includes('from-k')];\n"
+        # After k is confirmed, polling ignores the cached shield until a fresh event; a fresh busy
+        # event from k then pauses polling again.
+        # The first answer from k is contradicted by the buffered j event and asked again.
+        "  reqs[reqs.length - 1].res(snap('k', 0, 'get-k'));\n await tick();\n"
+        "  r.kRetry = [state.liveCtxPending, state.liveCtxInstance];\n"
+        "  fire(0);\n reqs[reqs.length - 1].res(snap('k', 0, 'get-k2'));\n await tick();\n"
+        "  state.latest = { ...snap('k', 0, 'busy-cache'), shield: { live_polling_allowed: false, reason: 'busy-cache' } };\n"
+        "  const nS = samples.length; const pk = pollLiveOnce(1); await tick();\n"
+        "  r.busyAwait = [pauses.length, samples.length - nS];\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'k-sample' });\n await pk;\n"
+        "  r.kDrawn = drawn.filter((t) => t === 'k-sample').length;\n"
+        "  onSseState({ ...snap('k', 0, 'k-busy'), shield: { live_polling_allowed: false, reason: 'k-busy' } });\n"
+        "  const busyPoll = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS + 1) throw new Error('Busy shield dispatched a poll');\n await busyPoll;\n"
+        "  r.busy = [pauses.length, samples.length - nS, state.liveCtxAwaitFresh, pauses[pauses.length - 1]?.reason];\n"
+        # A newer generation seen during a confirmation rejects an older answer from the same instance.
+        "  onSseState(snap('m', 0, 'm0'));\n onSseState(snap('m', 2, 'm2'));\n onSseState(snap('m', 1, 'm1-late'));\n"
+        "  reqs[reqs.length - 1].res(snap('m', 1, 'get-m1'));\n await tick();\n"
+        "  r.olderGen = [state.liveCtxPending, state.liveCtxGen];\n"
+        # The retry may answer newer than an event seen during it: adopted without another retry.
+        "  const nRetryM = reqs.length; fire(0);\n"
+        "  if (reqs.length !== nRetryM + 1) throw new Error('No retry after an older answer');\n"
+        "  const retryM = reqs[reqs.length - 1]; onSseState(snap('m', 2, 'm2-retry'));\n retryM.res(snap('m', 3, 'get-m3'));\n await tick();\n"
+        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, reqs.length - nRetryM, timers.size];\n"
+        # A newer generation reported only by a poll also rejects an older answer.
+        "  onSseState(snap('p', 0, 'p0'));\n const pp = pollLiveOnce(1); await tick();\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'p', vehicle_context_generation: 2, tag: 'p-gen2' });\n await pp;\n"
+        "  const nP = reqs.length; reqs[reqs.length - 1].res(snap('p', 1, 'get-p1'));\n await tick();\n fire(0);\n"
+        "  r.pollGen = [state.liveCtxPending, state.liveCtxGen, drawn.includes('p-gen2'), reqs.length - nP];\n"
+        # A poll that matches the retried answer lets the confirmation finish.
+        "  const retryP = reqs[reqs.length - 1]; const nS2 = samples.length; const pp2 = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS2 + 1) throw new Error('The matching poll was not dispatched');\n"
+        "  samples[nS2]({ ok: true, ui_instance: 'p', vehicle_context_generation: 2, tag: 'p-gen2b' });\n await pp2;\n"
+        "  const pendingBeforeP2 = state.liveCtxPending;\n"
+        "  const nP2 = reqs.length; retryP.res(snap('p', 2, 'get-p2'));\n await tick();\n"
+        "  r.pollMatch = [pendingBeforeP2, state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, drawn.includes('p-gen2b'), reqs.length - nP2, timers.size];\n"
+        # A latch is bus-wide: one read under an older generation (stale) still stops polling.
+        "  const nL = latches.length; const pst = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('p', 3, 'p3'));\n"
+        "  samples[samples.length - 1]({ ok: false, ui_instance: 'p', vehicle_context_generation: 2, bus_latched_unresolved: true, tag: 'p-stale-latch' });\n await pst;\n"
+        "  r.staleLatch = [latches.slice(nL), state.liveCtxGen, state.liveCtxPending];\n"
+        # A latch from another instance, dispatched before the first snapshot established one, still
+        # stops polling and starts a confirmation instead of leaving the first instance's view.
+        "  state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxEpoch += 1;\n"
+        "  const nL2 = latches.length; const nR = reqs.length; const pboot = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('x', 0, 'x0'));\n"
+        "  samples[samples.length - 1]({ ok: false, ui_instance: 'y', vehicle_context_generation: 0, bus_latched_unresolved: true, tag: 'y-latch' });\n await pboot;\n"
+        "  r.bootLatch = [latches.slice(nL2), state.liveCtxInstance, state.liveCtxPending, reqs.length - nR];\n"
+        # The same orderings without a latch: the sample is dropped, nothing is drawn or latched.
+        "  reqs[reqs.length - 1].res(snap('x', 0, 'get-x'));\n await tick();\n onSseState(snap('x', 0, 'x0-fresh'));\n"
+        "  const nL3 = latches.length; const nR3 = reqs.length; const nS3 = samples.length;\n"
+        "  const pst2 = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS3 + 1) throw new Error('The stale poll was not dispatched');\n"
+        "  onSseState(snap('x', 1, 'x1'));\n const nRs = resets.length;\n"
+        "  samples[nS3]({ ok: true, ui_instance: 'x', vehicle_context_generation: 0, tag: 'x-stale-ok' });\n await pst2;\n"
+        "  r.staleOk = [drawn.includes('x-stale-ok'), latches.length - nL3, state.liveCtxGen, resets.length - nRs];\n"
+        "  state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxEpoch += 1;\n"
+        "  const nS4 = samples.length; const pboot2 = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS4 + 1) throw new Error('The bootstrap poll was not dispatched');\n"
+        "  onSseState(snap('z', 0, 'z0'));\n"
+        "  samples[nS4]({ ok: true, ui_instance: 'w', vehicle_context_generation: 0, tag: 'w-ok' });\n await pboot2;\n"
+        "  r.bootOk = [drawn.includes('w-ok'), latches.length - nL3, state.liveCtxInstance, state.liveCtxPending, reqs.length - nR3];\n"
+        "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
+        "})();\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    r = json.loads(out.stdout)
+    assert r["sample"] == "pending"
+    assert r["mask"] == [True, "wait", 1]  # KL30 explicitly cleared, raw readings waiting, one request
+    assert r["pendingAf"] == [0, True, 1]  # nothing rendered, the cutoff did not move
+    # Samples requested before the confirmation are not drawn after it; a latch still stops polling.
+    assert r["preSamples"] == [[], ["pre-latch"]]
+    assert r["postSample"] == ["post"]
+    # The answer confirms b; the cache is kept but shown as unknown until a fresh event from b.
+    assert r["adopt"] == ["b", False, "a1", [["live", True]], 1]
+    assert r["af"] == [50]
+    assert r["aborted"] is True
+    assert r["retryAfterFail"] == 1
+    assert r["retryQueued"] == 0
+    assert r["retry"] == [3, False, "b"]
+    assert r["contradicted"] == ["b", True, "LATCH"]
+    assert r["f"] == ["f", 3]
+    # A result seen in a behind event raises the cutoff and is never rendered, also when replayed.
+    assert r["staleAf"] == [[50], 60]
+    assert r["staleAfReplay"] == [50]
+    # A sample from i during h's confirmation contradicts it even after a later event from h.
+    assert r["sampleContradicted"] == ["f", True, False]
+    # The fresh generation-0 view is retired at once (redrawn as stale) and the history is force-reset.
+    assert r["genAdvance"] == [1, [["live", True]], False]
+    assert r["jVisible"] == [["j0-fresh", "same"], False]  # j is confirmed and its shield is on screen
+    assert r["jRetired"] == ["j0-fresh", "pending"]  # a poll answered by k hides j's shield at once
+    assert r["lateConflict"] == [True, 1, ["j0-buffered", "pending"], False]
+    assert r["kRetry"] == [True, "j"]
+    assert r["incomplete"] == ["i", True]
+    assert r["sseLostPlain"] == ["i", 1, True]
+    assert r["sseLost"] == ["g", False, 9]
+    assert r["demo"] == 0
+    assert r["demoStopped"] == [0, "DEMO"]
+    assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
+    assert r["olderGen"] == [True, 0]  # m reported generation 2 during the request: generation 1 is not adopted
+    assert r["newerGen"] == [False, "m", 3, 1, 0]  # one retry; an answer newer than the event is adopted at once
+    assert r["pollGen"] == [True, 3, False, 1]  # a poll at generation 2 rejects an answer at 1; asked again
+    assert r["pollMatch"] == [True, False, "p", 2, False, 0, 0]  # a matching poll lets the retry finish; its sample stays hidden
+    assert r["staleLatch"] == [["p-stale-latch"], 3, False]  # a latch under an older generation still stops polling
+    assert r["bootLatch"] == [["y-latch"], "x", True, 1]  # another instance's latch stops polling and asks which runs
+    assert r["staleOk"] == [False, 0, 1, 0]  # an older successful sample is neither drawn nor resets the history
+    assert r["bootOk"] == [False, 0, "z", False, 0]  # another instance's late success is dropped: no latch, no request
+    assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
+    assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
+    # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
+    # and after a confirmation only a fresh event from the confirmed instance is shown as current.
+    assert r["shown"] == [
+        ["a1", "first"], ["a1", "pending"], ["b0", "pending"], ["a1", "pending"],
+        ["b0-next", "same"], ["b0-again", "same"],
+        ["b0-again", "pending"], ["c0", "pending"], ["b0-again", "pending"],
+        ["b0-again", "pending"],  # redraw right after reconfirming b at the same generation
+        ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
+        ["f2-old", "stale"], ["f3", "same"],
+        ["f3", "pending"], ["h0", "pending"], ["h0-buffered", "pending"], ["f3", "pending"],
+        ["i0-cur", "same"], ["i0-cur", "stale"],  # a current generation-0 view is retired by the late discovery
+        ["i0-old", "stale"], ["i0", "same"],
+        ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
+        ["i0", "pending"], ["j0", "pending"], ["j0-fresh", "same"], ["j0-fresh", "pending"],
+        ["j0-buffered", "pending"], ["j0-fresh", "pending"], ["k-busy", "same"],
+        ["k-busy", "pending"], ["m0", "pending"], ["m2", "pending"], ["m1-late", "pending"], ["k-busy", "pending"],
+        ["m2-retry", "pending"], ["k-busy", "pending"], ["p0", "pending"], ["k-busy", "pending"],
+        ["p3", "new"], ["x0", "first"], ["x0", "pending"], ["x0-fresh", "same"], ["x1", "new"], ["z0", "first"],
+    ]
+
+
+def test_ui_auto_follow_and_bootstrap_behaviour() -> None:
+    """dispatchAutoFollow and bootstrapSuperseded in app.js, run in node with stubs."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: Auto-Follow and bootstrap behaviour are not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    script = (
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxConfirming: false, lastAutoFollowKey: '', autoFollowSuppressedTs: -Infinity };\n"
+        "function requestInstanceConfirm() {}\n"
+        "const chk = { checked: true };\n const $ = () => chk;\n"
+        "const rendered = [];\n function renderAutoFollow(af) { rendered.push(af.ts); }\n"
+        + fn("noteLiveContext") + "\n" + fn("dispatchAutoFollow") + "\n" + fn("liveCtxKey") + "\n" + fn("bootstrapSuperseded") + "\n"
+        "const r = [];\n"
+        "const old = { ts: 1, type: 'health_report' };\n"
+        "dispatchAutoFollow(old, true); r.push(rendered.length);\n"  # behind: not rendered
+        "dispatchAutoFollow(old, false); r.push(rendered.length);\n"  # same result in a current snapshot: still not rendered
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.join());\n"  # a new result is rendered once
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); r.push(rendered.length);\n"
+        "chk.checked = false; dispatchAutoFollow({ ts: 3, type: 'health_report' }, false); r.push(rendered.length);\n"
+        # Seen behind while Auto-Follow is off: still suppressed once it is switched on again.
+        "dispatchAutoFollow({ ts: 4, type: 'health_report' }, true); chk.checked = true;\n"
+        "dispatchAutoFollow({ ts: 4, type: 'health_report' }, false); r.push(rendered.length);\n"
+        # behind B, then behind A, then a replay of the cached current A, then current B: nothing renders.
+        "dispatchAutoFollow({ ts: 6, type: 'health_report' }, true); dispatchAutoFollow({ ts: 5, type: 'health_report' }, true);\n"
+        "dispatchAutoFollow({ ts: 2, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # Auto-Follow resumes: a fresh current result renders once, and a suppressed replay cannot replace it.
+        "dispatchAutoFollow({ ts: 7, type: 'health_report' }, false); dispatchAutoFollow({ ts: 6, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # Many suppressed results: none of them, not even the oldest, can render later; a fresh one still does.
+        "for (let i = 100; i < 140; i++) dispatchAutoFollow({ ts: i, type: 'health_report' }, true);\n"
+        "dispatchAutoFollow({ ts: 100, type: 'health_report' }, false); dispatchAutoFollow({ ts: 139, type: 'health_report' }, false);\n"
+        "dispatchAutoFollow({ ts: 140, type: 'health_report' }, false); r.push(rendered.join());\n"
+        # The context key changes with either part (generation or instance) and stays stable on a replay.
+        "const keys = []; noteLiveContext('x', 1); keys.push(liveCtxKey()); noteLiveContext('x', 1); keys.push(liveCtxKey());\n"
+        "noteLiveContext('x', 2); keys.push(liveCtxKey()); noteLiveContext('y', 2, true); keys.push(liveCtxKey());\n"
+        "r.push(keys[0] === keys[1], keys[1] !== keys[2], keys[2] !== keys[3]);\n"
+        "state.liveCtxGen = null; state.liveCtxInstance = '';\n"
+        # Bootstrap: requested before any context; a live sample adopts instance b meanwhile.
+        "let k = liveCtxKey(); noteLiveContext('b', 1);\n"
+        "r.push(bootstrapSuperseded(k, { ui_instance: 'a' }), bootstrapSuperseded(k, { ui_instance: 'b' }));\n"
+        "r.push(noteLiveContext('b', 1), state.liveCtxInstance);\n"  # b stays current and accepted
+        # Nothing moved while the request was in flight: the snapshot is applied as usual.
+        "k = liveCtxKey(); r.push(bootstrapSuperseded(k, { ui_instance: 'c' }));\n"
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [0, 0, "2", 1, 1, 1, "2", "2,7", "2,7,140", True, True, True, True, False, "same", "b", False]
+
+
+def test_ui_idle_gauges_clear_on_latch_behaviour() -> None:
+    """The idle gauge block of applyStateSnapshot in app.js, run in node with an updateInstrument spy."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the idle gauge behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    guard = "    if (!state.demoTimer && !state.pollingActive) {"
+    assert app_js.count(guard) == 1
+    block = app_js[app_js.index(guard):].split("\n    }\n", 1)[0] + "\n    }"
+    # The fields the idle block reads come from the snapshot through the production lookups.
+    lookups = [
+        "    const shield = st.shield || {};",
+        "    const vctx = st.vehicle_context || {};",
+        "    const arb = st.arbiter || {};",
+        '    const shState = shield.shield_state || "UNKNOWN";',
+    ]
+    snapshot = app_js[app_js.index("function applyStateSnapshot("):app_js.index(guard)]
+    for line in lookups:
+        assert snapshot.count(line) == 1, line
+    script = (
+        "const calls = [];\n function updateInstrument(id, v) { calls.push([id, v]); }\n"
+        "function idleRun(state, st) {\n" + "\n".join(lookups) + "\n" + block + "\n }\n"
+        "const vctx = { voltage_v: 12.6, rpm: 800, vehicle_speed_kmh: 5 };\n"
+        "const idle = { demoTimer: null, pollingActive: false, liveLatch: null };\n"
+        "const r = [];\n"
+        "const run = (st, shield, arbiter) => {\n"
+        "  calls.length = 0; idleRun(st, { vehicle_context: vctx, shield, arbiter });\n"
+        "  r.push(calls.slice().sort((a, b) => a[0].localeCompare(b[0])));\n"
+        "};\n"
+        "run(idle, { shield_state: 'CLEAR' }, {});\n"  # no latch: the stored readings are shown
+        "run(idle, { shield_state: 'UNRESOLVED_LATCH' }, {});\n"  # shield-only latch
+        "run(idle, { shield_state: 'CLEAR' }, { unresolved_operation: { active: true } });\n"  # arbiter-only latch
+        "run({ ...idle, liveLatch: { ts: 1 } }, { shield_state: 'CLEAR' }, {});\n"  # latch seen by this tab
+        "run({ ...idle, pollingActive: true }, { shield_state: 'CLEAR' }, {});\n"  # live polling owns the gauges
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    shown = [["inst-rpm", 800], ["inst-speed", 5], ["inst-volt", 12.6]]
+    cleared = [["inst-rpm", None], ["inst-speed", None], ["inst-volt", None]]
+    assert json.loads(out.stdout) == [shown, cleared, cleared, cleared, []]
+
+
+def test_ui_live_wait_message_behaviour() -> None:
+    """startLivePolling/stopLivePolling in app.js, run in node with a stubbed grid."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the live wait message behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+
+    def fn(name: str) -> str:
+        return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
+
+    index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
+
+    class _IdleInGrid(HTMLParser):
+        # Finds the shipped idle element under #raw-readings-grid, independent of formatting.
+        def __init__(self) -> None:
+            super().__init__()
+            self.depth = 0
+            self.found = False
+
+        # Only the grid's own tag is counted for nesting: void tags such as <br> have no end tag.
+        grid_tag = ""
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            a = dict(attrs)
+            if self.depth:
+                if tag == self.grid_tag:
+                    self.depth += 1
+                self.found = self.found or a.get("data-i18n") == "empty_telemetry"
+            elif a.get("id") == "raw-readings-grid":
+                self.grid_tag = tag
+                self.depth = 1
+
+        def handle_endtag(self, tag: str) -> None:
+            if self.depth and tag == self.grid_tag:
+                self.depth -= 1
+
+    parser = _IdleInGrid()
+    parser.feed(index_html)
+    assert parser.found
+    # The cockpit selector only needs this attribute on a descendant of the grid.
+    initial_grid = '<div class="empty-box"><p data-i18n="empty_telemetry">idle</p></div>'
+    script = (
+        "const cls = () => ({ add() {}, remove() {}, contains() { return true; } });\n"
+        f"const INITIAL = {json.dumps(initial_grid)};\n"
+        "const grid = { innerHTML: INITIAL };\n"
+        "const $ = (sel) => sel === '#raw-readings-grid' ? grid\n"
+        "  : sel === '#raw-readings-grid [data-live-wait]' ? (grid.innerHTML.includes('data-live-wait') ? {} : null)\n"
+        "  : sel === '#raw-readings-grid [data-i18n=\"empty_telemetry\"]' ? (grid.innerHTML === 'IDLE' || grid.innerHTML.includes('data-i18n=\"empty_telemetry\"') ? {} : null)\n"
+        "  : { classList: cls() };\n"
+        "const Lspan = (pl, en, sv) => en;\n"
+        "const emptyTelemetryHtml = () => 'IDLE';\n"
+        # First load: no telemetry source yet, the grid holds the shipped idle markup.
+        "const state = { liveLatch: null };\n"
+        "function setMode(m) { state.mode = m; }\n"
+        # Every Start dispatches one poll, while polling is active and for the current generation.
+        "const polls = [];\n function pollLiveOnce(gen) { polls.push({ active: state.pollingActive === true && gen === state.pollingGen, gen }); }\n"
+        # A clearInterval spy notes how many polls had been dispatched when the simulation timer stopped.
+        "const cleared = [];\n const clearInterval = (t) => { cleared.push([t, polls.length]); };\n"
+        + fn("cancelLivePoll") + "\n" + fn("stopDemoMode") + "\n"
+        "const INSTRUMENTS = {};\n function updateInstrument() {}\n function resetPeaks() {}\n function drawAllCharts() {}\n"
+        "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
+        + fn("liveWaitHtml") + "\n" + fn("resetTelemetryBuffer") + "\n"
+        + fn("stopLivePolling") + "\n" + fn("startLivePolling") + "\n"
+        "const r = [];\n const startChecks = [];\n"
+        # Each Start dispatches exactly one poll, while active, for the generation still current when Start returns.
+        "function start() { const n = polls.length; startLivePolling(); const p = polls[n];\n"
+        "  startChecks.push(polls.length === n + 1 && state.pollingActive === true && Boolean(p && p.active && p.gen === state.pollingGen)); }\n"
+        "start(); r.push(state.telemetryMode, grid.innerHTML.includes('data-live-wait')); stopLivePolling();\n"
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; start();\n"
+        "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
+        "stopLivePolling(); r.push(grid.innerHTML);\n"  # waiting -> idle
+        # Stop from an active poll keeps a reading or an error on screen.
+        "start(); grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"
+        "start(); grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"
+        "grid.innerHTML = 'SAMPLE'; start(); r.push(grid.innerHTML);\n"  # no latch: history stays
+        # Latch -> restart -> stop -> start again: the idle hint never stays while polling is on.
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; start(); stopLivePolling(); start();\n"
+        "r.push(grid.innerHTML.includes('data-live-wait'));\n"
+        # A newer vehicle snapshot forces a reset while polling waits: still the wait message, not idle.
+        "grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML.includes('data-live-wait'));\n"
+        # The same forced reset when polling is off shows the idle hint.
+        "stopLivePolling(); grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
+        # Restart from the demo source: the source becomes live and the demo readings give way to the wait.
+        "stopLivePolling(); state.telemetryMode = 'demo'; state.demoTimer = 77; grid.innerHTML = 'DEMO';\n"
+        "const pollsBefore = polls.length; start();\n"
+        "r.push(state.telemetryMode, state.mode, grid.innerHTML.includes('data-live-wait'));\n"
+        # The running simulation is cancelled before the live poll is dispatched.
+        "r.push(state.demoTimer, JSON.stringify(cleared) === JSON.stringify([[77, pollsBefore]]));\n"
+        "r.push(startChecks);\n"
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    result = json.loads(out.stdout)
+    checks = result.pop()
+    assert len(checks) == 8 and all(checks)
+    assert result == ["live", True, True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True, None, True]

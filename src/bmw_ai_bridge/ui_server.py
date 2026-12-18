@@ -5,6 +5,7 @@ import ipaddress
 import json
 import math
 import mimetypes
+import secrets
 import threading
 import time
 import webbrowser
@@ -49,6 +50,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     "cockpit_sport_gauges": {
         "name": "Sport Gauges (RPM / Prędkość / Boost / Temp / IBS)",
         "description": "Pełny pakiet 5 zegarów głównych: obroty silnika, prędkość pojazdu (DSC), doładowanie (boost), temp. cieczy i oleju, napięcie KL30/IBS.",
+        "name_i18n": {
+            "pl": "Sport Gauges (RPM / Prędkość / Boost / Temp / IBS)",
+            "en": "Sport Gauges (RPM / Speed / Boost / Temp / IBS)",
+            "sv": "Sportmätare (varvtal / hastighet / laddtryck / temp / IBS)",
+        },
+        "description_i18n": {
+            "pl": "Pełny pakiet 5 zegarów głównych: obroty silnika, prędkość pojazdu (DSC), doładowanie (boost), temp. cieczy i oleju, napięcie KL30/IBS.",
+            "en": "Full set of 5 main gauges: engine RPM, vehicle speed (DSC), boost pressure, coolant and oil temperature, KL30/IBS voltage.",
+            "sv": "Fullt paket med 5 huvudmätare: motorvarvtal, hastighet (DSC), laddtryck, kylvätske- och oljetemperatur, KL30/IBS-spänning.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "vehicle_speed", "sgbd": "g_dsc", "job": "STATUS_LESEN", "args": "ARG;GESCHWINDIGKEIT_RAD", "prefer_key": "STAT_GESCHWINDIGKEIT_FZG_WERT"},
@@ -60,7 +71,17 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     },
     "cockpit_zf8hp_drivetrain": {
         "name": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
-        "description": "Temperatura oleju skrzyni ATF, aktualny bieg, sprzęgło hydrokinetyczne i obroty wej/wyj.",
+        "description": "Obroty silnika, temperatura oleju skrzyni ATF, aktualny bieg i obroty wej/wyj.",
+        "name_i18n": {
+            "pl": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
+            "en": "ZF 8HP + Drivetrain (Gear / ATF / RPM)",
+            "sv": "ZF 8HP + drivlina (växel / ATF / varvtal)",
+        },
+        "description_i18n": {
+            "pl": "Obroty silnika, temperatura oleju skrzyni ATF, aktualny bieg i obroty wej/wyj.",
+            "en": "Engine RPM, gearbox ATF temperature, current gear and input/output speed.",
+            "sv": "Motorvarvtal, växellådans ATF-temperatur, aktuell växel och in-/utgående varvtal.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "atf_c", "sgbd": "gsb231", "job": "STATUS_LESEN", "args": "ARG;GETRIEBEOELTMEPERATUR_WERT"},
@@ -71,6 +92,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     "cockpit_diesel_dpf": {
         "name": "Diesel DDE / DPF Monitor",
         "description": "Ciśnienie różnicowe DPF, temperatura spalin, stan regeneracji.",
+        "name_i18n": {
+            "pl": "Diesel DDE / DPF Monitor",
+            "en": "Diesel DDE / DPF Monitor",
+            "sv": "Diesel DDE / DPF-övervakning",
+        },
+        "description_i18n": {
+            "pl": "Ciśnienie różnicowe DPF, temperatura spalin, stan regeneracji.",
+            "en": "DPF differential pressure, exhaust gas temperature, regeneration status.",
+            "sv": "DPF-differenstryck, avgastemperatur, regenereringsstatus.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "dpf_diff", "sgbd": "d70bx7a0", "job": "STATUS_DIFFERENZDRUCK_CSF", "args": ""},
@@ -630,13 +661,15 @@ def create_ui_app(
     eff_kb = ista_kb or IstaKnowledgeBase(cfg)
     eff_event_bus = event_bus or McpUiEventBus(cfg.paths.audit_dir)
     cs_catalog = CheatsheetCatalog(cfg.paths.cheatsheets_dir)
+    # Identifies this app instance; the arbiter's vehicle context generation restarts from zero with it.
+    ui_instance = secrets.token_hex(8)
     ocm_store = OpenCafdMapStore(cfg.paths.opencafdmap_dir, cheatsheets_dir=cfg.paths.cheatsheets_dir)
 
     _ista_net_lock = threading.Lock()
     _ista_net_holder: dict[str, IstaDotNetClient | None] = {"client": ista_net}
     _owns_ista_net = ista_net is None
     _ui_enet_cache_lock = threading.Lock()
-    _ui_enet_cache: dict[str, Any] = {"ip": "", "vin": "", "ts": 0.0}
+    _ui_enet_cache: dict[str, Any] = {"ip": "", "vin": "", "ts": 0.0, "gen": None}
     _shutdown_flag = threading.Event()
     _shutdown_holder: dict[str, Any] = {"ev": None, "loop": None}
 
@@ -730,6 +763,7 @@ def create_ui_app(
             "ok": True,
             "ts": time.time(),
             "zero_write_enforced": True,
+            "ui_instance": ui_instance,
             "ai_state": ai_st,
             "shield": shield,
             "arbiter": arb_st,
@@ -1216,6 +1250,33 @@ def create_ui_app(
         vin_hint = str(vctx.get("vin") or "").strip().upper()
         if vin_hint and not is_valid_vin(vin_hint):
             vin_hint = ""
+        # Context generation read with vctx; a sample is recorded only if the context is still the same.
+        raw_gen = arb_pre.get("vehicle_context_generation")
+        start_ctx_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else -1
+
+        class _VehicleContextChanged(Exception):
+            """The context generation no longer matches; this channel's read was not sent."""
+
+        def _vehicle_changed_payload() -> dict[str, Any]:
+            msg_pl = "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono."
+            # One arbiter snapshot for both the shield and the generation, so they describe the same context.
+            status = _arbiter_status_cached_external()
+            raw_now = status.get("vehicle_context_generation")
+            gen_now = raw_now if isinstance(raw_now, int) and not isinstance(raw_now, bool) else None
+            return {
+                "ok": False,
+                "error_code": "ERR_VEHICLE_MISMATCH",
+                "error": msg_pl,
+                "error_i18n": {
+                    "pl": msg_pl,
+                    "en": "The vehicle changed during the reading. The result was discarded.",
+                    "sv": "Bilen byttes under avläsningen. Resultatet kastades.",
+                },
+                "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=status),
+                # The context the vehicle changed to, so the browser drops the previous vehicle's samples now.
+                "ui_instance": ui_instance,
+                "vehicle_context_generation": gen_now,
+            }
 
         def _poll_once() -> tuple[int, dict[str, Any]]:
             # Re-verify shield right before bus acquire
@@ -1226,14 +1287,26 @@ def create_ui_app(
                 client = _get_ista_net()
                 eff_enet_ip = enet_ip
                 eff_vin_hint = vin_hint
+                expect_gen = start_ctx_gen
+                # The context may have changed since it was read: no cached or configured target of
+                # the previous vehicle is used for a read.
+                if eff_arbiter.vehicle_context_generation() != expect_gen:
+                    return 409, _vehicle_changed_payload()
                 # Auto-discover ENET/DoIP vehicle IP when UI process has no cached/configured target IP
                 if _owns_ista_net and _ui_iface_family(interface) == "enet" and not eff_enet_ip:
                     now_m = time.monotonic()
                     with _ui_enet_cache_lock:
-                        if _ui_enet_cache["ip"] and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
+                        cached_vin = str(_ui_enet_cache["vin"] or "").upper()
+                        # A cached target is reused only for the same vehicle: after a VIN change the
+                        # old car's IP must not be read and shown as the new car.
+                        # It is also tied to the vehicle context generation it was recorded under, so a
+                        # cleared or changed context discovers again.
+                        same_vehicle = not eff_vin_hint or cached_vin == eff_vin_hint
+                        same_ctx = _ui_enet_cache.get("gen") == expect_gen
+                        if _ui_enet_cache["ip"] and same_vehicle and same_ctx and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
                             eff_enet_ip = str(_ui_enet_cache["ip"])
-                            if not eff_vin_hint and _ui_enet_cache["vin"]:
-                                eff_vin_hint = str(_ui_enet_cache["vin"])
+                            if not eff_vin_hint and cached_vin:
+                                eff_vin_hint = cached_vin
                     if not eff_enet_ip:
                         disc = client.call("enet_discover", {"timeout_ms": 1200}, timeout_s=5.0)
                         valid_vs = [
@@ -1268,21 +1341,38 @@ def create_ui_app(
                         cand_vin = str(chosen_v.get("vin") or "").strip().upper()
                         if cand_vin and not is_valid_vin(cand_vin):
                             cand_vin = ""
+                        # With a known vehicle, a single responder must be that vehicle: a car whose VIN
+                        # differs or cannot be read is not read, cached or recorded as the known one.
+                        if eff_vin_hint and cand_vin != eff_vin_hint:
+                            return 409, {
+                                "ok": False,
+                                "error_code": "ERR_VEHICLE_MISMATCH",
+                                "error": "Nie można potwierdzić, że pojazd wykryty po ENET ma VIN bieżącej sesji. Sprawdź, który pojazd jest podłączony.",
+                                "error_i18n": {
+                                    "pl": "Nie można potwierdzić, że pojazd wykryty po ENET ma VIN bieżącej sesji. Sprawdź, który pojazd jest podłączony.",
+                                    "en": "Could not confirm that the vehicle found over ENET has the session VIN. Check which vehicle is connected.",
+                                    "sv": "Kunde inte bekräfta att bilen som hittades via ENET har sessionens VIN. Kontrollera vilken bil som är ansluten.",
+                                },
+                                "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                            }
                         eff_enet_ip = cand_ip
                         if not eff_vin_hint and cand_vin:
                             eff_vin_hint = cand_vin
+                        # Record first; the target is cached only once the context accepted it.
+                        new_gen = eff_arbiter.record_vehicle_context(
+                            interface=interface,
+                            target_ip=cand_ip,
+                            vin=cand_vin,
+                            expect_generation=expect_gen,
+                        )
+                        if new_gen is None:
+                            return 409, _vehicle_changed_payload()
+                        expect_gen = new_gen
                         with _ui_enet_cache_lock:
                             _ui_enet_cache["ip"] = cand_ip
                             _ui_enet_cache["vin"] = cand_vin
                             _ui_enet_cache["ts"] = time.monotonic()
-                        try:
-                            eff_arbiter.record_vehicle_context(
-                                interface=interface,
-                                target_ip=cand_ip,
-                                vin=cand_vin,
-                            )
-                        except Exception:
-                            pass
+                            _ui_enet_cache["gen"] = new_gen
                 readings: dict[str, Any] = {}
                 scalars: dict[str, Any] = {}
                 skipped_channels: list[str] = []
@@ -1304,6 +1394,13 @@ def create_ui_app(
                             target_ip=eff_enet_ip,
                             timeout_s=0.15,
                         ):
+                            # Checked again with the bus held, right before every read, so a context
+                            # change (also one made while waiting for the bus) stops the poll before it
+                            # reaches the vehicle; record_vehicle_context still guards the result. The
+                            # response is built after the lease is released, so its shield does not
+                            # report this poll's own lease as a bus conflict.
+                            if eff_arbiter.vehicle_context_generation() != expect_gen:
+                                raise _VehicleContextChanged
                             rd = client.call(
                                 "ediabas_job",
                                 {
@@ -1337,18 +1434,38 @@ def create_ui_app(
                                     error_code=str(raw_unres_ec),
                                     reason=str(raw_unres_err),
                                 )
+                                # The latch above always stays. Its VIN is the VIN hint captured for
+                                # this poll (not a confirmed identity of the responder); the context
+                                # generation was checked just before client.call. If the generation
+                                # changed meanwhile, the partial readings belong to the old context
+                                # and are not returned.
+                                # The current generation (not expect_gen) and the instance let the cockpit
+                                # place this answer: a newer context resets its history, another server
+                                # starts a confirmation.
+                                gen_now_unres = eff_arbiter.vehicle_context_generation()
+                                ctx_changed = gen_now_unres != expect_gen
                                 return 503, {
                                     "ok": False,
                                     "error_code": "ERR_EXECUTION_STATE_UNKNOWN",
                                     "bus_latched_unresolved": True,
+                                    "vehicle_context_changed": ctx_changed,
+                                    "ui_instance": ui_instance,
+                                    "vehicle_context_generation": gen_now_unres,
                                     "error": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
-                                    "readings": readings,
-                                    "scalars": scalars,
+                                    "error_i18n": {
+                                        "pl": "Nie potwierdzono zakończenia zadania EDIABAS; proces może nadal działać. Magistrala zablokowana dla bezpieczeństwa.",
+                                        "en": "EDIABAS job completion is unconfirmed; the process may still be running. Bus latched safely.",
+                                        "sv": "EDIABAS-jobbet bekräftades inte som avslutat; processen kan fortfarande köra. Bussen är spärrad för säkerhets skull.",
+                                    },
+                                    "readings": {} if ctx_changed else readings,
+                                    "scalars": {} if ctx_changed else scalars,
                                 }
                             if idx_it + 1 < len(validated_items) and time.monotonic() >= loop_deadline:
                                 budget_exceeded = True
                                 skipped_channels = [str(x["label"]) for x in validated_items[idx_it + 1 :]]
                                 break
+                    except _VehicleContextChanged:
+                        return 409, _vehicle_changed_payload()
                     except BusConflictError:
                         raise
                     except Exception as ch_exc:
@@ -1375,22 +1492,36 @@ def create_ui_app(
                     with _ui_enet_cache_lock:
                         _ui_enet_cache["ts"] = 0.0
                 elif ok_channels > 0:
-                    try:
-                        rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
-                        ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None
-                        spd_sc = scalars.get("vehicle_speed") if isinstance(scalars.get("vehicle_speed"), dict) else None
-                        eff_arbiter.record_vehicle_context(
-                            interface=interface,
-                            target_ip=eff_enet_ip,
-                            vin=eff_vin_hint,
-                            rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
-                            vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
-                            voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
-                        )
-                    except Exception:
-                        pass
+                    # The vehicle context may have changed or been cleared while this poll was reading (an
+                    # aborted fetch does not stop the read here). The sample is recorded only if the context
+                    # is still at the generation this poll started from, checked under the arbiter lock.
+                    rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
+                    ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None
+                    spd_sc = scalars.get("vehicle_speed") if isinstance(scalars.get("vehicle_speed"), dict) else None
+                    recorded_gen = eff_arbiter.record_vehicle_context(
+                        expect_generation=expect_gen,
+                        interface=interface,
+                        target_ip=eff_enet_ip,
+                        vin=eff_vin_hint,
+                        rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
+                        vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
+                        voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
+                    )
+                    if recorded_gen is None:
+                        return 409, _vehicle_changed_payload()
+                    expect_gen = recorded_gen
+                # The shield is read first and the generation is checked after it, so a context that moved
+                # on after the record (also while the shield was read) makes this sample belong to a
+                # previous context, and it is not returned as current.
+                final_shield = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external())
+                if eff_arbiter.vehicle_context_generation() != expect_gen:
+                    return 409, _vehicle_changed_payload()
                 return 200, {
                     "ok": not all_failed,
+                    # The context generation this sample belongs to; the cockpit drops a sample older than
+                    # the context it already shows.
+                    "vehicle_context_generation": expect_gen if expect_gen >= 0 else None,
+                    "ui_instance": ui_instance,
                     **({"error_code": "ERR_ALL_CHANNELS_FAILED", "error": "All telemetry channel reads failed."} if all_failed else {}),
                     **({"partial": True} if partial_failed else {}),
                     **({"budget_exceeded": True, "skipped_channels": skipped_channels} if budget_exceeded else {}),
@@ -1401,7 +1532,7 @@ def create_ui_app(
                     "enet_ip": eff_enet_ip,
                     "scalars": scalars,
                     "readings": readings,
-                    "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                    "shield": final_shield,
                 }
             except BusConflictError as bce:
                 return 409, {
