@@ -1643,7 +1643,7 @@
     if (state.liveLatch) {
       state.liveLatch = null;
       // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
-      $("#raw-readings-grid").innerHTML = `<div class="empty-box"><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
+      $("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
     }
     resetTelemetryBuffer("live");
     setMode("live");
@@ -1675,6 +1675,8 @@
     $("#btn-gauge-start").classList.remove("hidden");
     $("#btn-gauge-stop").classList.add("hidden");
     $("#yield-banner").classList.add("hidden");
+    // A wait for a sample that can no longer arrive goes back to the idle hint; readings and errors stay.
+    if ($("#raw-readings-grid [data-live-wait]")) $("#raw-readings-grid").innerHTML = emptyTelemetryHtml();
   }
 
   // Start a new poll generation while polling stays on. Unlike startLivePolling it does not change
