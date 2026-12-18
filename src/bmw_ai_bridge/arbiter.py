@@ -1978,6 +1978,11 @@ class VehicleBusArbiter:
             out["external_bmw_processes"] = list(ext.get("processes") or [])
         return out
 
+    def vehicle_context_generation(self) -> int:
+        """Current vehicle context generation, without the cost of a full status()."""
+        with self._lock:
+            return self._vehicle_ctx_gen
+
     def record_vehicle_context(
         self,
         *,

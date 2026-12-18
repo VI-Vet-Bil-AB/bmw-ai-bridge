@@ -1278,6 +1278,10 @@ def create_ui_app(
                 eff_enet_ip = enet_ip
                 eff_vin_hint = vin_hint
                 expect_gen = start_ctx_gen
+                # The context may have changed since it was read: no cached or configured target of
+                # the previous vehicle is used for a read.
+                if eff_arbiter.vehicle_context_generation() != expect_gen:
+                    return 409, _vehicle_changed_payload()
                 # Auto-discover ENET/DoIP vehicle IP when UI process has no cached/configured target IP
                 if _owns_ista_net and _ui_iface_family(interface) == "enet" and not eff_enet_ip:
                     now_m = time.monotonic()
@@ -1372,6 +1376,10 @@ def create_ui_app(
                     sh_it = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external())
                     if not sh_it["live_polling_allowed"]:
                         return 409, {"ok": False, "error_code": "ERR_AI_PRIORITY_YIELD", "error": sh_it["reason_pl"], "shield": sh_it, "readings": readings, "scalars": scalars}
+                    # Checked again before every read, so a context change stops the poll before it
+                    # reaches the bus; record_vehicle_context still guards the result.
+                    if eff_arbiter.vehicle_context_generation() != expect_gen:
+                        return 409, _vehicle_changed_payload()
                     try:
                         with eff_arbiter.acquire(
                             "ediabas",

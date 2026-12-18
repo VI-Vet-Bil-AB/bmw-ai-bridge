@@ -10319,6 +10319,17 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ETHERNET", expect_generation=gen_enet) == gen_enet
     gen_dcan = arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
     assert gen_dcan != gen_enet
+    assert arb.vehicle_context_generation() == gen_dcan
+
+    # The live poll revalidates the generation before reusing a cached target and before every read.
+    ui_src = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_server.py").read_text(encoding="utf-8")
+    poll_src = ui_src[ui_src.index("def _poll_once("):]
+    recheck = "if eff_arbiter.vehicle_context_generation() != expect_gen:\n"
+    first = poll_src.index(recheck)
+    assert first < poll_src.index("with _ui_enet_cache_lock:")
+    second = poll_src.index(recheck, first + 1)
+    assert second < poll_src.index('with eff_arbiter.acquire(\n                            "ediabas",\n                            "ui_live_gauges_ro",')
+    assert poll_src[second:].split("\n", 2)[1].strip() == "return 409, _vehicle_changed_payload()"
     assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
     assert arb.last_vehicle().get("interface") == "DCAN"
 
