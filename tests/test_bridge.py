@@ -11119,7 +11119,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  reqs[reqs.length - 1].res(snap('k', 0, 'get-k'));\n await tick();\n"
         "  r.kRetry = [state.liveCtxPending, state.liveCtxInstance];\n"
         "  fire(0);\n reqs[reqs.length - 1].res(snap('k', 0, 'get-k2'));\n await tick();\n"
-        "  state.latest = { ok: true, tag: 'busy-cache', shield: { live_polling_allowed: false, reason: 'busy-cache' } };\n"
+        "  state.latest = { ...snap('k', 0, 'busy-cache'), shield: { live_polling_allowed: false, reason: 'busy-cache' } };\n"
         "  const nS = samples.length; const pk = pollLiveOnce(1); await tick();\n"
         "  r.busyAwait = [pauses.length, samples.length - nS];\n"
         "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'k-sample' });\n await pk;\n"
@@ -11132,8 +11132,15 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  onSseState(snap('m', 0, 'm0'));\n onSseState(snap('m', 2, 'm2'));\n onSseState(snap('m', 1, 'm1-late'));\n"
         "  reqs[reqs.length - 1].res(snap('m', 1, 'get-m1'));\n await tick();\n"
         "  r.olderGen = [state.liveCtxPending, state.liveCtxGen];\n"
-        "  fire(0);\n reqs[reqs.length - 1].res(snap('m', 2, 'get-m2'));\n await tick();\n"
-        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen];\n"
+        # The retry may answer newer than an event seen during it: adopted without another retry.
+        "  fire(0);\n onSseState(snap('m', 2, 'm2-retry'));\n reqs[reqs.length - 1].res(snap('m', 3, 'get-m3'));\n await tick();\n"
+        "  const nAfterM = reqs.length; fire(5000);\n"
+        "  r.newerGen = [state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, reqs.length - nAfterM];\n"
+        # A newer generation reported only by a poll also rejects an older answer.
+        "  onSseState(snap('p', 0, 'p0'));\n const pp = pollLiveOnce(1); await tick();\n"
+        "  samples[samples.length - 1]({ ok: true, ui_instance: 'p', vehicle_context_generation: 2, tag: 'p-gen2' });\n await pp;\n"
+        "  const nP = reqs.length; reqs[reqs.length - 1].res(snap('p', 1, 'get-p1'));\n await tick();\n fire(0);\n"
+        "  r.pollGen = [state.liveCtxPending, state.liveCtxGen, drawn.includes('p-gen2'), reqs.length - nP];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11173,7 +11180,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["demoStopped"] == [0, "DEMO"]
     assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
     assert r["olderGen"] == [True, 0]  # m reported generation 2 during the request: generation 1 is not adopted
-    assert r["newerGen"] == [False, "m", 2]
+    assert r["newerGen"] == [False, "m", 3, 0]  # an answer newer than the event is adopted at once
+    assert r["pollGen"] == [True, 3, False, 1]  # a poll at generation 2 rejects an answer at 1; asked again
     assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
     assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
@@ -11192,6 +11200,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["i0", "pending"], ["j0", "pending"], ["j0-fresh", "same"], ["j0-fresh", "pending"],
         ["j0-buffered", "pending"], ["j0-fresh", "pending"], ["k-busy", "same"],
         ["k-busy", "pending"], ["m0", "pending"], ["m2", "pending"], ["m1-late", "pending"], ["k-busy", "pending"],
+        ["m2-retry", "pending"], ["k-busy", "pending"], ["p0", "pending"], ["k-busy", "pending"],
     ]
 
 
