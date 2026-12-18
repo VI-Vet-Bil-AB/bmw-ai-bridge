@@ -2048,10 +2048,12 @@ class VehicleBusArbiter:
             # The generation advances with any identity change (VIN, target, transport family), also
             # when the update stops part-way through, so a caller holding the old generation is refused.
             identity_before = (prev_vin, prev_ip, prev_if_fam)
+            # A requested change of target or transport counts even if the update fails before writing it.
+            target_changed = bool((new_ip and new_ip != prev_ip) or (new_if_fam and new_if_fam != prev_if_fam))
             try:
                 if vehicle_changed:
                     self._last_vehicle.clear()
-                elif (new_ip and new_ip != prev_ip) or (new_if_fam and new_if_fam != prev_if_fam):
+                elif target_changed:
                     # Same VIN on another (or a newly discovered) target or transport: readings from the previous
                     # connection are not carried over, so a value this update does not supply is unknown, never the
                     # old one. An omitted target_ip or interface keeps the current one and is not a change.
@@ -2146,7 +2148,7 @@ class VehicleBusArbiter:
                     str(self._last_vehicle.get("target_ip") or "").strip(),
                     _iface_family(str(self._last_vehicle.get("interface") or "")),
                 )
-                if vehicle_changed or identity_after != identity_before:
+                if vehicle_changed or target_changed or identity_after != identity_before:
                     self._vehicle_ctx_gen += 1
             return self._vehicle_ctx_gen
 

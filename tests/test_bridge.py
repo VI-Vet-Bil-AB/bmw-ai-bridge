@@ -10358,6 +10358,18 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     assert arb.last_vehicle().get("vin") == "WBA00000000000001"
     assert arb.last_vehicle().get("rpm") != 1.0
 
+    # Same VIN, another target, and the update raises before the target is written: a reader holding
+    # the old generation is still refused, and the old connection's readings are gone.
+    arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.4.20", voltage_v=12.5)
+    gen_old_target = arb.status()["vehicle_context_generation"]
+    with pytest.raises(OverflowError):
+        arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.4.21", voltage_v=10**400)
+    assert arb.last_vehicle().get("target_ip") == "169.254.4.20"
+    assert arb.last_vehicle().get("voltage_v") is None
+    assert arb.status()["vehicle_context_generation"] != gen_old_target
+    assert arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", voltage_v=12.9, expect_generation=gen_old_target) is None
+    assert arb.last_vehicle().get("voltage_v") is None
+
 
 def test_ui_narration_has_all_three_languages() -> None:
     """Every cockpit narration carries PL/EN/SV; *_pl stays the Polish text for older clients."""
