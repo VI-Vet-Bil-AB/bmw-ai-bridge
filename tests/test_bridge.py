@@ -10203,41 +10203,78 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r6_jobs = [c for c in calls[calls_before_r6:] if c["cmd"] != "enet_discover"]
     assert r6_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in r6_jobs)
 
-    # 6. A context cleared while discovery is in flight refuses the poll and leaves nothing cached:
-    # the next poll discovers again and reads the responder it finds then.
-    client3 = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
-    arb.record_vehicle_context(reset_if_vin_missing=True)
-    _FakeOwnedClient.default_mode = "clear_in_discover"
-    r7 = client3.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    # 6. A clear while discovery is in flight refuses the poll even when the ENET cache already holds the
+    # previous target (client2 cached 169.254.3.11 in step 5): the cleared context must bypass that entry,
+    # nothing is read, and the next poll discovers again and reads only the responder it finds then.
+    arb.clear_vehicle_context()
+    holder[-1].mode = "clear_in_discover"
+    calls_before_r7 = len(calls)
+    r7 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert r7.status_code == 409 and r7.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r7.text
     assert arb.last_vehicle() == {}
-    disc_before7 = sum(1 for c in calls if c["cmd"] == "enet_discover")
-    r8 = client3.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
-    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before7 + 1
-    assert r8.status_code == 200 and r8.json()["enet_ip"] == "169.254.3.10", r8.text
+    r7_calls = calls[calls_before_r7:]
+    assert [c["cmd"] for c in r7_calls] == ["enet_discover"]
+    calls_before_r8 = len(calls)
+    r8 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r8.status_code == 200 and r8.json()["ok"] is True, r8.text
+    assert r8.json()["enet_ip"] == "169.254.3.10"
+    r8_calls = calls[calls_before_r8:]
+    assert sum(1 for c in r8_calls if c["cmd"] == "enet_discover") == 1
+    r8_jobs = [c for c in r8_calls if c["cmd"] != "enet_discover"]
+    assert r8_jobs and all(c["params"].get("remote_host") == "169.254.3.10" for c in r8_jobs)
+
+    # 7. An exception while recording the context is a failed read, not a mismatch and never a sample:
+    # during discovery nothing is read, after the channel reads nothing is recorded.
+    real_record = arb.record_vehicle_context
+    raise_on = {"phase": ""}
+
+    def _record_maybe_raise(**kw):
+        if kw.get("expect_generation") is not None:
+            phase = "final" if "rpm" in kw else "discovery"
+            if raise_on["phase"] == phase:
+                raise RuntimeError(f"record failed during {phase}")
+        return real_record(**kw)
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_maybe_raise)
+    for phase in ("discovery", "final"):
+        arb.clear_vehicle_context()
+        raise_on["phase"] = phase
+        calls_before = len(calls)
+        r_exc = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+        assert r_exc.status_code == 502 and r_exc.json()["error_code"] == "ERR_LIVE_READ_FAILED", (phase, r_exc.text)
+        assert r_exc.json()["ok"] is False and "scalars" not in r_exc.json()
+        exc_jobs = [c for c in calls[calls_before:] if c["cmd"] != "enet_discover"]
+        if phase == "discovery":
+            assert exc_jobs == []
+            assert arb.last_vehicle() == {}
+        else:
+            assert exc_jobs
+            assert all(arb.last_vehicle().get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
 
 
+def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(tmp_path):
+    """The context generation changes with the transport family and on an update that raises."""
+    from bmw_ai_bridge.arbiter import VehicleBusArbiter
 
+    arb = VehicleBusArbiter(mutex_name=f"Local\\TestCtxGen_{tmp_path.name}", state_file=tmp_path / "bus_state.json")
 
+    # Same VIN, no target on either side: only the transport family changes (ENET -> D-CAN).
+    gen_enet = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    assert isinstance(gen_enet, int)
+    gen_dcan = arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
+    assert gen_dcan != gen_enet
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
+    assert arb.last_vehicle().get("interface") == "DCAN"
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    # An update that changes the VIN and then raises still invalidates the saved generation.
+    gen_before = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    with pytest.raises(OverflowError):
+        arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", rpm=0.0, rpm_measured_mono=10**400)
+    assert arb.status()["vehicle_context_generation"] != gen_before
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", rpm=1.0, expect_generation=gen_before) is None
+    assert arb.last_vehicle().get("vin") == "WBA00000000000001"
+    assert arb.last_vehicle().get("rpm") != 1.0
 
 
 def test_ui_narration_has_all_three_languages() -> None:
