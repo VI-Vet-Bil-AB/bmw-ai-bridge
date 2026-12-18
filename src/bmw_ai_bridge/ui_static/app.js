@@ -146,8 +146,9 @@
     peaks: makeEmptyPeaks(),
     zero100StartTs: null,
     zero100Armed: false,
+    lastLiveVin: "",
     liveCtxGen: null,
-    liveCtxResync: false,
+    liveCtxInstance: "",
     autoFollowGen: 0,
     esysFileGen: 0,
     csSearchGen: 0,
@@ -308,23 +309,18 @@
     const na = "–"; // missing value: never 0 (project rule)
     const vin = vctx.vin || ai.vin || "";
     $("#top-vin").textContent = vin || L("Brak sesji", "No session", "Ingen session");
-    // The vehicle context generation changes with the VIN, the target, the transport and on a clear
-    // (the AI-state VIN cannot mask a cleared context). A newer generation during live polling starts a
-    // new poll generation, so a sample still in flight for the previous context is discarded instead of
-    // drawn. An older generation (a replayed or delayed snapshot) is ignored, so it cannot erase readings
-    // already accepted for the newer context. The first snapshot after the stream was lost is taken as
-    // is, because a restarted server counts from zero again.
-    const ctxGen = Number.isInteger(arb.vehicle_context_generation) ? arb.vehicle_context_generation : null;
-    if (ctxGen !== null) {
-      const resync = state.liveCtxResync && ctxGen !== state.liveCtxGen;
-      if (state.liveCtxGen === null || ctxGen > state.liveCtxGen || resync) {
-        if (state.telemetryMode === "live" && state.liveCtxGen !== null) {
-          if (state.pollingActive) restartLivePolling();
-          resetTelemetryBuffer("live", true);
-        }
-        state.liveCtxGen = ctxGen;
-      }
-      state.liveCtxResync = false;
+    // Live telemetry belongs to one vehicle context. A newer context generation (VIN, target, transport
+    // or a clear) or another server instance clears the previous context's samples; a sample still in
+    // flight for it is dropped by the generation check in pollLiveOnce, so the poll that discovered the
+    // vehicle is not cancelled. An older generation (a replayed or delayed snapshot) is ignored.
+    const ctxChange = noteLiveContext(st.ui_instance, arb.vehicle_context_generation);
+    // A change of the displayed VIN (also the AI-state fallback, which the generation does not cover)
+    // starts a new poll generation as well, so a sample in flight for the previous vehicle is discarded.
+    const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);
+    if (vin) state.lastLiveVin = vin;
+    if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {
+      if (vinChanged && state.pollingActive) restartLivePolling();
+      resetTelemetryBuffer("live", true);
     }
     const iface = vctx.interface || scfg.default_interface || "ENET";
     const ip = vctx.target_ip || scfg.default_enet_ip || "";
@@ -1344,6 +1340,31 @@
     }, 220);
   }
 
+  // Tracks the vehicle context that live telemetry belongs to: the UI server instance plus the
+  // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
+  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance,
+  // "new" for a newer generation or another instance (adopted), and "same" otherwise.
+  function noteLiveContext(instance, gen) {
+    if (!Number.isInteger(gen)) return "unknown";
+    const inst = typeof instance === "string" ? instance : "";
+    if (state.liveCtxGen === null) {
+      state.liveCtxGen = gen;
+      state.liveCtxInstance = inst;
+      return "first";
+    }
+    if (inst !== state.liveCtxInstance) {
+      state.liveCtxGen = gen;
+      state.liveCtxInstance = inst;
+      return "new";
+    }
+    if (gen < state.liveCtxGen) return "stale";
+    if (gen > state.liveCtxGen) {
+      state.liveCtxGen = gen;
+      return "new";
+    }
+    return "same";
+  }
+
   async function pollLiveOnce(expectedGen) {
     const myGen = expectedGen ?? (state.pollingGen || 0);
     if (!state.pollingActive || myGen !== state.pollingGen) return;
@@ -1369,14 +1390,11 @@
       });
       if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;
       // A sample read under an older vehicle context than the one already shown is discarded. A newer
-      // generation (another vehicle or target, or this poll's own discovery) clears the previous
-      // context's samples, peaks and timing first, so charts and CSV never mix vehicles.
-      const respGen = Number.isInteger(data.vehicle_context_generation) ? data.vehicle_context_generation : null;
-      if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;
-      if (respGen !== null && respGen !== state.liveCtxGen) {
-        if (state.liveCtxGen !== null) resetTelemetryBuffer("live", true);
-        state.liveCtxGen = respGen;
-      }
+      // context (another vehicle or target, this poll's own discovery or a restarted server) clears the
+      // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
+      const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
+      if (respCtx === "stale") return;
+      if (respCtx === "new") resetTelemetryBuffer("live", true);
       if (data.error_code === "ERR_AI_PRIORITY_YIELD") {
         const blocked = data.shield && data.shield.live_polling_allowed === false;
         showPollingPause(blocked ? data.shield : data.error);
@@ -1841,7 +1859,6 @@
     });
     es.onerror = () => {
       state.sseLost = true;
-      state.liveCtxResync = true; // the server may restart and count generations from zero again
       el.classList.remove("connected");
       el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream", "Återansluter dataström"))}</span>`;
       if (state.latest) {

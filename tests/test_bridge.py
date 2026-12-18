@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import subprocess
+import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -10254,6 +10255,31 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
             assert all(arb.last_vehicle().get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
     monkeypatch.setattr(arb, "record_vehicle_context", real_record)
 
+    # 8. With a configured target and an empty context there is no discovery: the final record sets the
+    # target, and the sample names the generation it was recorded under (newer than the starting one).
+    cfg_t = copy.deepcopy(cfg_u)
+    cfg_t.vehicle.default_enet_ip = "169.254.3.11"
+    _FakeOwnedClient.default_mode = "ok"
+    client4 = TestClient(ui_mod.create_ui_app(cfg_t, arbiter=arb, event_bus=eb))
+    arb.clear_vehicle_context()
+    gen_start = arb.status()["vehicle_context_generation"]
+    disc_before8 = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    r9 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r9.status_code == 200 and r9.json()["ok"] is True, r9.text
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before8
+    assert arb.last_vehicle().get("target_ip") == "169.254.3.11"
+    gen_end = arb.status()["vehicle_context_generation"]
+    assert gen_end > gen_start
+    assert r9.json()["vehicle_context_generation"] == gen_end
+    inst = r9.json()["ui_instance"]
+    assert isinstance(inst, str) and inst
+    # The state snapshot carries the same instance and generation; another app instance has its own id.
+    st4 = client4.get("/api/state").json()
+    assert st4["ui_instance"] == inst
+    assert st4["arbiter"]["vehicle_context_generation"] == gen_end
+    st2 = client2.get("/api/state").json()
+    assert isinstance(st2["ui_instance"], str) and st2["ui_instance"] and st2["ui_instance"] != inst
+
 
 def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(tmp_path):
     """The context generation changes with the transport family and on an update that raises."""
@@ -10477,23 +10503,36 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert 'resetTelemetryBuffer("live");' in js_function("startLivePolling")
     snapshot = js_function("applyStateSnapshot")
     assert 'resetTelemetryBuffer("live", true);' in snapshot
-    # A vehicle context change during live polling (VIN, target, transport or a clear, tracked by the
-    # arbiter's context generation, not by the AI-state VIN) starts a new poll generation, so a sample
-    # still in flight for the previous context is discarded instead of drawn.
-    # The restart happens only in the generation-change branch, so a snapshot for the same context or a
-    # language switch never aborts a slow read.
-    assert "lastLiveVin" not in app_js
-    gen_branch = snapshot[snapshot.index("if (ctxGen !== null) {"):]
-    gen_branch = gen_branch[:gen_branch.index("\n    }\n")]
-    # Only a newer generation, or the first one after a lost stream, resets: a replayed or delayed
-    # snapshot with an older generation never erases readings of the newer context.
-    assert "state.liveCtxGen === null || ctxGen > state.liveCtxGen || resync" in gen_branch
-    assert "state.liveCtxResync = true;" in js_function("connectSse")
-    assert "arb.vehicle_context_generation" in snapshot
+    # Live telemetry belongs to one vehicle context (server instance + arbiter context generation). A
+    # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
+    # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
+    # generation. A snapshot for the same or an older context, or a language switch, never resets.
+    assert "st.ui_instance, arb.vehicle_context_generation" in snapshot
+    assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);" in snapshot
+    assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
+    assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
     assert snapshot.count("restartLivePolling()") == 1
     assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
-    assert gen_branch.index("if (state.pollingActive) restartLivePolling();") < gen_branch.index('resetTelemetryBuffer("live", true);')
-    assert "state.liveCtxGen = ctxGen;" in gen_branch
+    # Behaviour of the context tracker, run in node where available.
+    note_fn = js_function("noteLiveContext") + "\n  }"
+    node_bin = shutil.which("node")
+    if node_bin:
+        script = (
+            "const state = { liveCtxGen: null, liveCtxInstance: '' };\n" + note_fn + "\n"
+            "const r = [];\n"
+            "r.push(noteLiveContext('a', undefined));\n"  # unknown
+            "r.push(noteLiveContext('a', 3));\n"  # first
+            "r.push(noteLiveContext('a', 3));\n"  # same (replayed snapshot)
+            "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
+            "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
+            "r.push(state.liveCtxGen);\n"  # older generation did not roll back
+            "r.push(noteLiveContext('b', 1));\n"  # new (restarted server counts from zero)
+            "r.push(noteLiveContext('b', 1));\n"  # same
+            "console.log(JSON.stringify(r));\n"
+        )
+        out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same"]
     # Stop and restart share one cancellation: timer, abort and generation bump.
     cancel = js_function("cancelLivePoll")
     assert "clearTimeout(state.pollingTimer);" in cancel
@@ -10508,14 +10547,14 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     poll = js_function("pollLiveOnce")
     guard = "if (ac.signal.aborted || !state.pollingActive || myGen !== state.pollingGen) return;"
     assert poll.index('await fetchJson("/api/live/sample"') < poll.index(guard) < poll.index("pushTelemetryPoint(")
-    # A sample from an older vehicle context than the one shown is dropped before any branch draws it.
-    stale_ctx = "if (respGen !== null && state.liveCtxGen !== null && respGen < state.liveCtxGen) return;"
-    assert poll.index(guard) < poll.index(stale_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
-    # A newer generation from a response clears the previous context's telemetry before it is drawn.
-    newer = poll[poll.index("if (respGen !== null && respGen !== state.liveCtxGen) {"):]
-    newer = newer[:newer.index("\n      }\n")]
-    assert newer.index('resetTelemetryBuffer("live", true);') < newer.index("state.liveCtxGen = respGen;")
-    assert poll.index("state.liveCtxGen = respGen;") < poll.index("pushTelemetryPoint(")
+    # A sample from an older vehicle context than the one shown is dropped before any branch draws it,
+    # and a newer context clears the previous telemetry before the sample is drawn. The context comes
+    # from the response's own fields.
+    resp_ctx = "const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);"
+    stale_ctx = 'if (respCtx === "stale") return;'
+    new_ctx = 'if (respCtx === "new") resetTelemetryBuffer("live", true);'
+    assert poll.index(guard) < poll.index(resp_ctx) < poll.index(stale_ctx) < poll.index(new_ctx)
+    assert poll.index(new_ctx) < poll.index("ERR_AI_PRIORITY_YIELD") < poll.index("pushTelemetryPoint(")
     # The guard also comes before the yield and error branches, so an old response cannot change the
     # banner or clear a newer reading.
     assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")

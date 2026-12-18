@@ -5,6 +5,7 @@ import ipaddress
 import json
 import math
 import mimetypes
+import secrets
 import threading
 import time
 import webbrowser
@@ -660,6 +661,8 @@ def create_ui_app(
     eff_kb = ista_kb or IstaKnowledgeBase(cfg)
     eff_event_bus = event_bus or McpUiEventBus(cfg.paths.audit_dir)
     cs_catalog = CheatsheetCatalog(cfg.paths.cheatsheets_dir)
+    # Identifies this app instance; the arbiter's vehicle context generation restarts from zero with it.
+    ui_instance = secrets.token_hex(8)
     ocm_store = OpenCafdMapStore(cfg.paths.opencafdmap_dir, cheatsheets_dir=cfg.paths.cheatsheets_dir)
 
     _ista_net_lock = threading.Lock()
@@ -760,6 +763,7 @@ def create_ui_app(
             "ok": True,
             "ts": time.time(),
             "zero_write_enforced": True,
+            "ui_instance": ui_instance,
             "ai_state": ai_st,
             "shield": shield,
             "arbiter": arb_st,
@@ -1470,6 +1474,7 @@ def create_ui_app(
                     # The context generation this sample belongs to; the cockpit drops a sample older than
                     # the context it already shows.
                     "vehicle_context_generation": expect_gen if expect_gen >= 0 else None,
+                    "ui_instance": ui_instance,
                     **({"error_code": "ERR_ALL_CHANNELS_FAILED", "error": "All telemetry channel reads failed."} if all_failed else {}),
                     **({"partial": True} if partial_failed else {}),
                     **({"budget_exceeded": True, "skipped_channels": skipped_channels} if budget_exceeded else {}),
