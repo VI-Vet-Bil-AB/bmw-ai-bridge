@@ -313,7 +313,9 @@
     };
     // The snapshot may come from a retired server instance, so its safety settings (DME lock, voltage
     // limits) are unknown too, never another server's.
-    return { ...st, ai_state: { ...(st.ai_state || {}), vin: "" }, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
+    // ECU results from the old snapshot are not verified for the context shown: they show as unread.
+    const ai = { ...(st.ai_state || {}), vin: "", last_health_snapshot: null, target_ecu: "" };
+    return { ...st, ai_state: ai, vehicle_context: {}, shield, arbiter: {}, safety_config: {} };
   }
 
   function applyStateSnapshot(raw) {
@@ -359,7 +361,8 @@
     }
     const iface = vctx.interface || scfg.default_interface || "ENET";
     const ip = vctx.target_ip || scfg.default_enet_ip || "";
-    $("#top-iface").textContent = ip ? `${iface} ${ip}` : iface;
+    // Behind the context shown, the connection is unknown too (not the ENET default).
+    $("#top-iface").textContent = behind ? na : ip ? `${iface} ${ip}` : iface;
     $("#top-volt").textContent = vctx.voltage_v != null ? `${Number(vctx.voltage_v).toFixed(2)} V` : na;
     $("#top-rpm").textContent = vctx.rpm != null ? `${Math.round(Number(vctx.rpm))} rpm` : na;
     $("#top-speed").textContent = vctx.vehicle_speed_kmh != null ? `${Math.round(Number(vctx.vehicle_speed_kmh))} km/h` : na;
@@ -392,8 +395,11 @@
     }
     sp.title = shield.reason_i18n?.[state.lang] || shield.reason_pl || "";
 
-    // AI-Priority Yield banner
-    if (state.pollingActive && !shield.live_polling_allowed) {
+    // AI-Priority Yield banner. A snapshot behind the context shown neither pauses nor resumes: the last
+    // current shield or poll keeps deciding.
+    if (behind) {
+      // unchanged
+    } else if (state.pollingActive && !shield.live_polling_allowed) {
       showPollingPause(shield);
     } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {
       state.pollingYielded = false;
@@ -1319,6 +1325,8 @@
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
+      // Raw readings of the previous source or vehicle are not shown under the new one.
+      $("#raw-readings-grid").innerHTML = `<div class="empty-box"><p data-i18n="empty_telemetry">${esc(UI_I18N[state.lang]?.empty_telemetry || UI_I18N.pl.empty_telemetry)}</p></div>`;
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
@@ -1411,6 +1419,15 @@
     return Number.isInteger(gen) && gen < state.liveCtxGen;
   }
 
+  // Error box for a failed live read (no readings), relabelled on a language switch when localized.
+  function liveErrorHtml(data) {
+    const ei = data.error_i18n;
+    const errHtml = ei && [ei.pl, ei.en, ei.sv].every((t) => typeof t === "string" && t.trim())
+      ? Lspan(ei.pl, ei.en, ei.sv)
+      : esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."));
+    return `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;
+  }
+
   async function pollLiveOnce(expectedGen) {
     const myGen = expectedGen ?? (state.pollingGen || 0);
     if (!state.pollingActive || myGen !== state.pollingGen) return;
@@ -1428,7 +1445,8 @@
       const preset = $("#gauge-preset").value || "cockpit_sport_gauges";
       ac = new AbortController();
       state.pollingAbort = ac;
-      const dispatchCtx = `${state.liveCtxInstance}:${state.liveCtxGen}`;
+      const dispatchInstance = state.liveCtxInstance;
+      const dispatchCtx = `${dispatchInstance}:${state.liveCtxGen}`;
       const data = await fetchJson("/api/live/sample", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1439,12 +1457,20 @@
       // A sample read under an older vehicle context than the one already shown is discarded. A newer
       // context (another vehicle or target, this poll's own discovery or a restarted server) clears the
       // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
+      // A response from another server instance may only switch instances if no switch happened while it
+      // was in flight; otherwise it is a late answer from a server that is no longer the current one.
+      if (typeof data.ui_instance === "string" && data.ui_instance !== state.liveCtxInstance
+          && dispatchInstance !== state.liveCtxInstance) return;
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
       if (respCtx === "stale") return;
       // A response without a context (a yield or an error) that arrives after the context changed
       // belongs to the previous context: it may not pause or clear the new one. A latched bus still stops.
       if (respCtx === "unknown" && dispatchCtx !== `${state.liveCtxInstance}:${state.liveCtxGen}`) {
-        if (data.bus_latched_unresolved) stopLivePolling();
+        if (data.bus_latched_unresolved) {
+          // The latch is bus-wide: say why polling stopped, without showing any readings.
+          stopLivePolling();
+          $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
+        }
         return;
       }
       if (respCtx === "new") {
@@ -1464,11 +1490,7 @@
         updateInstrument("inst-boost", null, -0.8, 2.2, 2);
         updateInstrument("inst-volt", null, 10.0, 15.5, 2);
         updateInstrument("inst-temp", null, 40, 140, 0);
-        const ei = data.error_i18n;
-        const errHtml = ei && [ei.pl, ei.en, ei.sv].every((t) => typeof t === "string" && t.trim())
-          ? Lspan(ei.pl, ei.en, ei.sv) // relabelled on a language switch
-          : esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."));
-        $("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;
+        $("#raw-readings-grid").innerHTML = liveErrorHtml(data);
         if (data.bus_latched_unresolved) stopLivePolling();
         return;
       }

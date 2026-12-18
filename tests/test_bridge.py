@@ -10315,10 +10315,17 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     assert arb.last_vehicle().get("interface") == "DCAN"
 
     # Same VIN on another target or transport: the previous connection's readings are not carried over.
-    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.10", voltage_v=12.6, rpm=0.0, vehicle_speed_kmh=0.0)
+    arb.record_vehicle_context(
+        vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.10",
+        voltage_v=12.6, rpm=0.0, vehicle_speed_kmh=0.0, gear_position="P",
+    )
+    assert arb.last_vehicle().get("gear_position") == "P"
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11")
     assert arb.last_vehicle().get("target_ip") == "169.254.4.11"
-    assert all(arb.last_vehicle().get(k) is None for k in ("voltage_v", "rpm", "vehicle_speed_kmh"))
+    assert all(
+        arb.last_vehicle().get(k) is None
+        for k in ("voltage_v", "rpm", "vehicle_speed_kmh", "gear_position", "gear_updated_mono", "gear_source")
+    )
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.4.11", voltage_v=12.6, rpm=0.0)
     arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
     assert all(arb.last_vehicle().get(k) is None for k in ("voltage_v", "rpm"))
@@ -10475,7 +10482,7 @@ def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
     assert "const st = behind ? behindView(raw) : state.sseLost ? staleView(raw) : raw;" in app_js
     # While SSE is down a snapshot from another or retired instance, or an older generation, is still behind.
     assert "liveContextBehind(raw.ui_instance, rawGen)" in app_js
-    stale = app_js[app_js.index("function staleView"):app_js.index("function applyStateSnapshot")]
+    stale = app_js[app_js.index("function staleView"):].split("\n  }\n", 1)[0]
     assert "voltage_v: null, rpm: null, vehicle_speed_kmh: null" in stale
     assert 'shield_state: "UNKNOWN"' in stale and "arbiter: {}" in stale
     # An empty arbiter must not read as closed, clear or "no latch".
@@ -10558,6 +10565,16 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert 'vin: ""' in behind_fn
     # Safety settings from a snapshot behind the context (possibly a retired server) are unknown, not reused.
     assert "safety_config: {}" in behind_fn
+    # Old ECU results are not shown as verified for the context shown.
+    assert "last_health_snapshot: null" in behind_fn and 'target_ecu: ""' in behind_fn
+    # Nor is the connection, and a behind snapshot leaves the pause banner as it is.
+    assert '$("#top-iface").textContent = behind ? na :' in snapshot
+    banner = snapshot[snapshot.index("// AI-Priority Yield banner"):]
+    assert banner.index("if (behind) {") < banner.index("showPollingPause(shield)")
+    # A forced reset also clears the raw readings of the previous source or vehicle.
+    reset_fn = js_function("resetTelemetryBuffer")
+    force_block = reset_fn[reset_fn.index("if (force ||"):]
+    assert '$("#raw-readings-grid").innerHTML' in force_block and 'data-i18n="empty_telemetry"' in force_block
     assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
@@ -10570,7 +10587,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     poll_src = js_function("pollLiveOnce")
     unver = poll_src[poll_src.index('if (respCtx === "unknown" && dispatchCtx !=='):]
     unver = unver[:unver.index("\n      }\n")]
-    assert "if (data.bus_latched_unresolved) stopLivePolling();" in unver and "return;" in unver
+    assert "if (data.bus_latched_unresolved) {" in unver and "stopLivePolling();" in unver and "return;" in unver
     assert poll_src.index("const dispatchCtx =") < poll_src.index('await fetchJson("/api/live/sample"')
     assert poll_src.index('if (respCtx === "unknown" && dispatchCtx !==') < poll_src.index("ERR_AI_PRIORITY_YIELD")
     # Stop and restart share one cancellation: timer, abort and generation bump.
@@ -10605,10 +10622,18 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A translated server error is rendered so that a language switch relabels it.
     failed = poll[poll.index("if (!data.ok)"):]
     failed = failed[:failed.index("return;")]
-    assert "const ei = data.error_i18n;" in failed
-    assert "Lspan(ei.pl, ei.en, ei.sv)" in failed
-    assert 'typeof t === "string" && t.trim()' in failed
-    assert re.search(r'\$\("#raw-readings-grid"\)\.innerHTML\s*=\s*`[^`]*\$\{errHtml\}', failed)
+    assert '$("#raw-readings-grid").innerHTML = liveErrorHtml(data);' in failed
+    err_fn = js_function("liveErrorHtml")
+    assert "const ei = data.error_i18n;" in err_fn
+    assert "Lspan(ei.pl, ei.en, ei.sv)" in err_fn
+    assert 'typeof t === "string" && t.trim()' in err_fn
+    assert "${errHtml}" in err_fn
+    # A latch reported after the context changed still says why polling stopped, without readings.
+    unknown_branch = poll[poll.index('if (respCtx === "unknown"'):poll.index('if (respCtx === "new")')]
+    assert "stopLivePolling();" in unknown_branch and "liveErrorHtml(data)" in unknown_branch
+    # A response from another instance cannot switch instances if a switch happened while it was in flight.
+    late = "&& dispatchInstance !== state.liveCtxInstance) return;"
+    assert late in poll and poll.index(late) < poll.index(resp_ctx)
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
