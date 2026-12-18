@@ -523,11 +523,13 @@
     // Auto-Follow Inspector
     autoFollowFor(ctxChange, ai.last_auto_follow);
 
-    // Piggyback readings into instruments when idle (also clear stale readings when absent, #56)
+    // Piggyback readings into instruments when idle (also clear stale readings when absent, #56).
+    // After a bus latch the last stored readings predate it: the gauges stay "–" until polling restarts.
     if (!state.demoTimer && !state.pollingActive) {
-      updateInstrument("inst-volt", vctx.voltage_v ?? null, 10, 15.5, 2);
-      updateInstrument("inst-rpm", vctx.rpm ?? null, 0, 7500, 0);
-      updateInstrument("inst-speed", vctx.vehicle_speed_kmh ?? null, 0, 280, 0);
+      const idle = state.liveLatch ? {} : vctx;
+      updateInstrument("inst-volt", idle.voltage_v ?? null, 10, 15.5, 2);
+      updateInstrument("inst-rpm", idle.rpm ?? null, 0, 7500, 0);
+      updateInstrument("inst-speed", idle.vehicle_speed_kmh ?? null, 0, 280, 0);
     }
 
     // Safety & Arbiter view
