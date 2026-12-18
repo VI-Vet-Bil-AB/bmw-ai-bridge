@@ -10097,6 +10097,12 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r2.status_code == 200 and r2.json()["ok"] is True
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 1
 
+    # 3b. Another vehicle in the context (no target IP yet) must not reuse the cached IP of the previous
+    # car: the poll discovers again instead of reading the old target.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
+
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
     holder[0].mode = "ro_clean_break"
     r3 = client.post("/api/live/sample", json={"items": [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]})

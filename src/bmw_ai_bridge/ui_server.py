@@ -1260,10 +1260,14 @@ def create_ui_app(
                 if _owns_ista_net and _ui_iface_family(interface) == "enet" and not eff_enet_ip:
                     now_m = time.monotonic()
                     with _ui_enet_cache_lock:
-                        if _ui_enet_cache["ip"] and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
+                        cached_vin = str(_ui_enet_cache["vin"] or "").upper()
+                        # A cached target is reused only for the same vehicle: after a VIN change the
+                        # old car's IP must not be read and shown as the new car.
+                        same_vehicle = not eff_vin_hint or cached_vin == eff_vin_hint
+                        if _ui_enet_cache["ip"] and same_vehicle and (now_m - float(_ui_enet_cache["ts"])) < 30.0:
                             eff_enet_ip = str(_ui_enet_cache["ip"])
-                            if not eff_vin_hint and _ui_enet_cache["vin"]:
-                                eff_vin_hint = str(_ui_enet_cache["vin"])
+                            if not eff_vin_hint and cached_vin:
+                                eff_vin_hint = cached_vin
                     if not eff_enet_ip:
                         disc = client.call("enet_discover", {"timeout_ms": 1200}, timeout_s=5.0)
                         valid_vs = [
