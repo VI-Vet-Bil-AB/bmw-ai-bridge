@@ -1368,7 +1368,7 @@
         updateInstrument("inst-volt", null, 10.0, 15.5, 2);
         updateInstrument("inst-temp", null, 40, 140, 0);
         const ei = data.error_i18n;
-        const errHtml = ei && typeof ei.pl === "string" && typeof ei.en === "string" && typeof ei.sv === "string"
+        const errHtml = ei && [ei.pl, ei.en, ei.sv].every((t) => typeof t === "string" && t)
           ? Lspan(ei.pl, ei.en, ei.sv) // relabelled on a language switch
           : esc(data.error || L("Błąd odczytu EDIABAS.", "EDIABAS read error.", "EDIABAS-läsfel."));
         $("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;

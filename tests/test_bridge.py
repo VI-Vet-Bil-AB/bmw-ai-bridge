@@ -10030,8 +10030,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     calls: list[dict] = []
 
     class _FakeOwnedClient:
+        default_mode = "ok"
+
         def __init__(self, _cfg):
-            self.mode = "ok"
+            self.mode = _FakeOwnedClient.default_mode
 
         def close(self):
             pass
@@ -10109,7 +10111,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     r_mis = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
     assert r_mis.status_code == 409 and r_mis.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_mis.text
-    assert set(r_mis.json()["error_i18n"]) == {"pl", "en", "sv"}
+    mis_i18n = r_mis.json()["error_i18n"]
+    assert isinstance(mis_i18n, dict) and set(mis_i18n) == {"pl", "en", "sv"}
+    assert all(isinstance(v, str) and v.strip() for v in mis_i18n.values())
+    assert mis_i18n["pl"] == r_mis.json()["error"]
     assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
     assert arb.last_vehicle().get("vin") == "WBA00000000000000"
     assert not arb.last_vehicle().get("target_ip")
@@ -10135,6 +10140,22 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r3.status_code == 200 and r3.json()["ok"] is False
     assert r3.json().get("bus_latched_unresolved") is not True
     assert not (arb.status().get("unresolved_operation") or {}).get("active")
+
+    # 5. A rejected responder never enters the ENET cache: in a fresh app, after the unidentified car is
+    # refused, a poll without any known vehicle discovers again instead of reusing the refused IP.
+    _FakeOwnedClient.default_mode = "no_vin"
+    client2 = TestClient(ui_mod.create_ui_app(cfg_u, arbiter=arb, event_bus=eb))
+    arb.record_vehicle_context(reset_if_vin_missing=True)
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
+    r5 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r5.status_code == 409 and r5.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r5.text
+    arb.record_vehicle_context(reset_if_vin_missing=True)
+    assert not arb.last_vehicle().get("vin") and not arb.last_vehicle().get("target_ip")
+    holder[-1].mode = "second_car"
+    disc_before = sum(1 for c in calls if c["cmd"] == "enet_discover")
+    r6 = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert sum(1 for c in calls if c["cmd"] == "enet_discover") == disc_before + 1
+    assert r6.status_code == 200 and r6.json()["enet_ip"] == "169.254.3.11", r6.text
 
 
 
@@ -10373,7 +10394,11 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # banner or clear a newer reading.
     assert poll.index(guard) < poll.index('if (data.error_code === "ERR_AI_PRIORITY_YIELD")') < poll.index("if (!data.ok)")
     # A translated server error is rendered so that a language switch relabels it.
-    assert "Lspan(ei.pl, ei.en, ei.sv)" in poll
+    failed = poll[poll.index("if (!data.ok)"):]
+    failed = failed[:failed.index("return;")]
+    assert "const ei = data.error_i18n;" in failed
+    assert "Lspan(ei.pl, ei.en, ei.sv)" in failed
+    assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" style="color:var(--danger);"><p>${errHtml}</p></div>`;' in failed
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
