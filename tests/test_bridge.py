@@ -10245,3 +10245,21 @@ def test_ui_safety_config_missing_values_are_not_defaulted() -> None:
     assert 'typeof scfg.dme_protection_enabled !== "boolean"' in app_js
     assert '"DME: status nieznany", "DME: status unknown", "DME: status okänd"' in app_js
     assert '"brak w konfiguracji", "not configured", "inte konfigurerat"' in app_js
+
+
+def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
+    """R-17: when the event stream drops, the last snapshot is stale. Live readings, shield and arbiter
+    are re-rendered as unknown ("–", warning), never left green or "free" with old values."""
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    onerror = app_js[app_js.index("es.onerror"):]
+    onerror = onerror[: onerror.index("};")]
+    assert "state.sseLost = true" in onerror
+    assert "applyStateSnapshot(state.latest)" in onerror
+    assert "const st = state.sseLost ? staleView(raw) : raw;" in app_js
+    stale = app_js[app_js.index("function staleView"):app_js.index("function applyStateSnapshot")]
+    assert "voltage_v: null, rpm: null, vehicle_speed_kmh: null" in stale
+    assert 'shield_state: "UNKNOWN"' in stale and "arbiter: {}" in stale
+    # An empty arbiter must not read as closed, clear or "no latch".
+    assert 'arb.external_bus_state?.state || "clear"' not in app_js
+    assert 'typeof arb.esys_server_connection_open !== "boolean" ? "–"' in app_js
+    assert '"unresolved_operation" in arb ? L("Brak", "None", "Ingen") : "–"' in app_js

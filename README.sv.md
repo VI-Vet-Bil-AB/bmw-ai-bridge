@@ -13,16 +13,19 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 [![Java](https://img.shields.io/badge/PSdZ--worker-Java%2011-ED8B00?style=flat-square&logo=openjdk&logoColor=white)](#arkitektur)
 [![.NET](https://img.shields.io/badge/ISTA--worker-.NET%204.8%20x64-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#arkitektur)
 [![MCP Tools](https://img.shields.io/badge/MCP-40%20verktyg%20%7C%2010%20resurser%20%7C%206%20promptar-10B981?style=flat-square)](#funktionsmatris)
-[![Tests](https://img.shields.io/badge/Automatiska%20tester-79%2F79%20godk%C3%A4nda-22C55E?style=flat-square)](#snabbinstallation-ett-kommando)
 [![Live HIL](https://img.shields.io/badge/Testad%20p%C3%A5%20riktig%20bil-BMW%20F48%20(ENET)-0EA5E9?style=flat-square)](#funktionsmatris)
 [![UI Cockpit](https://img.shields.io/badge/Web%20UI-Zero--Write%20(PL%20%2F%20EN%20%2F%20SV)-6366F1?style=flat-square)](#zero-write-web-ui-cockpit)
 [![License](https://img.shields.io/badge/Licens-PolyForm%20Noncommercial%201.0.0-F59E0B?style=flat-square)](LICENSE)
 
-[Funktionsmatris](#funktionsmatris) • [Arkitektur](#arkitektur) • [Säkerhetsmodell](#så-fungerar-säkerheten) • [Snabbinstallation](#snabbinstallation-ett-kommando) • [Fordon som stöds](#fordon-som-stöds-och-förinställningar) • [Färdplan](#färdplan-och-kända-begränsningar)
+[Funktionsmatris](#funktionsmatris) • [Arkitektur](#arkitektur) • [Säkerhetsmodell](#så-fungerar-säkerheten) • [Snabbinstallation](#snabbinstallation-ett-kommando) • [Fordon som stöds](#fordon-som-stöds-och-förinställningar) • [Färdplan](ROADMAP.md) • [Dokumentation](#dokumentation)
 
 </div>
 
 ---
+
+> [!NOTE]
+> **Om det här repot:**
+> Det här är Vi Vet Bil AB:s förvaltade kopia av [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge). Den används för intern diagnos och kodning i verkstaden med upphovspersonens skriftliga tillstånd. Upphovsperson och licensgivare är oförändrade (se [Licens](#licens)). Ändringar som gjorts här är bland annat svenskt gränssnitt och README, färgteman i cockpiten, att saknade säkerhetsvärden visas som `–` i stället för ett värde som ser säkert ut, ett CI-jobb för säkerhetsinvarianterna och instruktioner för bidragsgivare och AI-agenter. Planerat arbete finns i [`ROADMAP.md`](ROADMAP.md).
 
 > [!IMPORTANT]
 > **Fristående BMW-verkstäder och kommersiell användning:**
@@ -32,7 +35,7 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 > **Verifierad på riktig bil (BMW F48 X1 xDrive28i, ENET / BN2020):**
 > Testad live på en riktig BMW F48 för **diagnos med endast läsning, live-telemetri, säkerhetskopiering av VCM/SVT/NCD via E-Sys/PSdZ, testplaner från ISTA-databasen, FDL-patchning och signering samt SafetyGate-spärrar**:
 > - **Verifierat live på bil:** `bridge_doctor`, `vehicle_discover_enet`, `vehicle_connect`, `ista_vin_decode`, `vehicle_health_report` (`19/19` styrdon `complete`), `ediabas_live_telemetry` (alla 5 förinställningar, `54/54` avläsningar OK), `vehicle_pre_purchase_audit`, `esys_read_vcm` (Java 11 PSdZ: VIN, I-Step, FA, SVT för `20/20` styrdon), `vehicle_snapshot_backup` (`full_backup=True`, SHA-256-verifierad, **22× `.ncd`** + FA/SVT/FP/FSC/I-Step/DTC), `esys_cafd_inspect_search` (`inspect` + `ncd_to_fdl`), `esys_fdl_patch_ncd` (CPS + BTLD-signering), `esys_coding_plan_diff`, `esys_svt_tal_calculate`, `esys_coding_execute` (`dry_run=True` + live SafetyGate-skydd `< 12.2 V`), `ista_calculate_test_plan` och Zero-Write Web UI-cockpiten.
-> - **Nästa steg:** Live-skrivning till styrdon (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrdon, [öppna ett GitHub Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) och bifoga loggar!
+> - **Nästa steg:** Live-skrivning till styrdon (`esys_coding_execute(dry_run=False)`) med extern batteriladdare eller spänningsaggregat ansluten. Stöter du på specialfall med andra chassin eller styrdon, [öppna ett GitHub Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues) och beskriv hur felet återskapas med syntetiska data. Bifoga inte loggar eller identifierare från kunders bilar.
 
 > [!NOTE]
 > **Om kodstrukturen:**
@@ -75,7 +78,7 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 | ✅ | **Tool32 BEST/2 offline-granskning** | Granska 1 433 `.prg`- och 433 `.grp`-filer (jobb, argument, resultat, tabeller) utan bil (`ediabas_sgbd_catalog`, `ediabas_sgbd_inspect_deep`) |
 | ✅ | **Live-telemetri, hälsorapport och köpbesiktning** | Live-telemetri från flera styrdon, fullständig hälsorapport för fordonet och teknisk granskning inför köp (`ediabas_live_telemetry`, `vehicle_health_report`, `vehicle_pre_purchase_audit`) |
 | ✅ | **Zero-Write Web UI-cockpit (PL / EN / SV)** | Lokal live-panel på `127.0.0.1:8765`, styrdonsmatris, SVG-visare och mätare (`bmw_ai_bridge.cli ui`) |
-| ✅ | **Verifierat på riktig bil (ENET: läsning / telemetri / säkerhetskopia)** | Verifierat live på BMW F48 (19/19 styrdon, 88/88 telemetriavläsningar under körning, säkerhetskopia med 22× NCD); automatiska tester 79/79 godkända |
+| ✅ | **Verifierat på riktig bil (ENET: läsning / telemetri / säkerhetskopia)** | Verifierat live på BMW F48 (19/19 styrdon, 88/88 telemetriavläsningar under körning, säkerhetskopia med 22× NCD) |
 | ☐ | **Uppdelning i modulära mappar** | Uppdelning av monolitiska `server.py` och `EsysPsdzWorker.java` direkt efter livetesterna |
 
 ---
@@ -152,7 +155,7 @@ Eftersom `setup.ps1` kompilerar båda workerna lokalt mot dina installerade bibl
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(utöver verifierade `4.62.11`)*
 - **Äldre versioner** (t.ex. 32-bitars ISTA < 4.32, eller äldre E-Sys 3.27–3.40 / 22.x som saknar nyare PSdZ API-klasser som `SecureDiagnostics` / `SecureCoding` / `SFA`) kan misslyckas vid `javac`-kompileringen eller vid körning av `TestAutomation.exe`.
 
-Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** med felloggen från `.\setup.ps1` / `doctor` och metadatadumpen i klartext från mallen (`compat_report.txt`, endast klassnamn och metodsignaturer). **Ladda inte upp några BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer**: loggar i klartext och `javap`-signaturer räcker för att lägga till kompatibilitet.
+Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** med felet från `.\setup.ps1` eller `doctor`. Den valfria `compat_report.txt` från mallen innehåller versioner av OS, PowerShell och Java, klassnamn i PSdZ, filnamn för EDIABAS och databaser samt namn på avsnitt i konfigurationen. Gå igenom den och ta bort personuppgifter innan du publicerar. **Ladda inte upp BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer.**
 
 ---
 
@@ -189,20 +192,34 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 ## Zero-Write Web UI-cockpit
 
-Kör `.\.venv\Scripts\python.exe -X utf8 -m bmw_ai_bridge.cli ui` och öppna `http://127.0.0.1:8765` för en arbetspanel som fungerar helt offline, är **Zero-Write** och har en **språkväljare för PL / EN / SV** i toppfältet:
+Kör `.\.venv\Scripts\python.exe -X utf8 -m bmw_ai_bridge.cli ui` och öppna `http://127.0.0.1:8765` för en arbetspanel som fungerar helt offline, är **Zero-Write** och har en **språkväljare för PL / EN / SV** och en panel för **Utseende** i toppfältet:
 
-![BMW AI Bridge — översikt i cockpiten](docs/screenshots/cockpit-overview.png)
+![BMW AI Bridge — översikt i cockpiten, svenska och temat VVB Workshop](docs/screenshots/cockpit-overview-sv-vvb.png)
+
+Skärmbilderna visar cockpiten utan ansluten bil, så livevärden visas som `–`. Telemetrin använder den inbyggda skrivbordssimuleringen. Inga riktiga fordonsdata visas.
 
 <details>
-<summary><strong>Fler skärmbilder (live-telemetri och Cheat Sheets i XML för E-Sys)</strong></summary>
+<summary><strong>Fler skärmbilder (telemetri, Cheat Sheets för E-Sys, säkerhet, teman)</strong></summary>
 
 <br/>
+
+**Översikt med standardutseendet (engelska)**
+![BMW AI Bridge — översikt](docs/screenshots/cockpit-overview.png)
 
 **Mätare för live-telemetri och diagram i realtid (skrivbordssimulering / EDIABAS endast läsning)**
 ![BMW AI Bridge — live-telemetri](docs/screenshots/cockpit-telemetry.png)
 
 **E-Sys offline: 23 sökbara Cheat Sheets i XML och OpenCAFDMap**
 ![BMW AI Bridge — E-Sys offline, Cheat Sheets](docs/screenshots/cockpit-esys-cheatsheets.png)
+
+**Säkerhet: låset i bussarbitern, gränsvärden i SafetyGate och granskningslogg**
+![BMW AI Bridge — säkerhet](docs/screenshots/cockpit-safety.png)
+
+**Panelen Utseende: 8 teman, säkerhetsfärgerna är låsta**
+![BMW AI Bridge — panelen Utseende](docs/screenshots/cockpit-appearance.png)
+
+**Temat Daylight för ljusa verkstäder**
+![BMW AI Bridge — temat Daylight](docs/screenshots/cockpit-overview-daylight.png)
 
 </details>
 
@@ -211,15 +228,29 @@ Kör `.\.venv\Scripts\python.exe -X utf8 -m bmw_ai_bridge.cli ui` och öppna `ht
 - **Telemetri:** Mätare med endast läsning, två diagram i realtid, tidtagning 0–100 km/h, skrivbordssimulering och CSV-export.
 - **E-Sys offline:** SVT-träd, 23 sökbara Cheat Sheets i XML, OpenCAFDMap-bläddrare, visning av Golden Backups och FSC/SFA-ordlistor.
 - **Säkerhet:** Live-övervakning av låset i `VehicleBusArbiter`, gränsvärden i `SafetyGate` och granskningslogg för säkerhet.
+- **Utseende:** Standardutseendet Workbench plus 8 färgteman (VVB Workshop, Neutral, Daylight, Graphite, Pit wall, High contrast, Nordic steel, Night shift). Valet sparas bara i webbläsaren. Ett tema kan inte ändra säkerhetsfärgerna.
+- **Saknade säkerhetsvärden:** Saknad spänning, varvtal och hastighet i en mottagen ögonblicksbild visas som `–`, aldrig som `0` eller grönt. Okänt bussläge visas som en varning. Om dataströmmen bryts kan värdena på skärmen vara inaktuella tills den ansluter igen.
+
+Omgörningen av cockpiten, vy för vy ([`ROADMAP.md`](ROADMAP.md), R-9), väntar på val av grundtema och layout. Se [mockupförslagen](docs/design/README.md#mockups); de är inte byggda än.
 
 ---
 
 ## Färdplan och kända begränsningar
 
-- [ ] Slutför validering på riktig bil via ENET och D-CAN (diagnos, Golden Backup, FDL-kodning, servicefunktioner).
-- [ ] Verifiera och bekräfta officiell kompatibilitet med fler versioner av **E-Sys** (`26.10.01`, `24.04.00`, `23.10`) och **ISTA+ Standalone** (`4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20`).
-- [ ] Dela upp monolitiska `server.py` och `EsysPsdzWorker.java` i tydliga, modulära underpaket när livetesterna är klara.
-- [ ] Utöka de modellspecifika förinställningarna utöver universella `.grp` + F48.
+Planerat arbete, öppna beslut och kända begränsningar, även punkterna från originalprojektet, finns i [`ROADMAP.md`](ROADMAP.md).
+
+---
+
+## Dokumentation
+
+| Fil | Innehåll |
+|---|---|
+| [`ROADMAP.md`](ROADMAP.md) | Planerat och öppet arbete med fasta ID:n |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Hur du föreslår och testar en ändring |
+| [`SECURITY.md`](SECURITY.md) | Hur du rapporterar en sårbarhet |
+| [`AGENTS.md`](AGENTS.md) | Kommandon, säkerhetsinvarianter och dataregler för AI-agenter och människor |
+| [`REVIEW.md`](REVIEW.md) | Checklista för granskning av pull requests |
+| [`docs/design/`](docs/design/README.md) | Designsystem för cockpiten, teman och mockups för omgörningen |
 
 ---
 

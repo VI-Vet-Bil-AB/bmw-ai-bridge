@@ -1,8 +1,8 @@
 # ROADMAP.md
 
-Planned and open work for Vi Vet Bil AB's `bmw-ai-bridge`. Upstream's own list is in the README under "Roadmap & Known Limitations"; items here that come from it say so.
+Planned and open work for Vi Vet Bil AB's `bmw-ai-bridge`. Items that come from the original project's roadmap are marked "(upstream)": R-10 to R-13.
 
-Last reviewed: 2026-12-14.
+Last reviewed: 2026-12-18.
 
 ## How this file works
 
@@ -61,6 +61,7 @@ Last reviewed: 2026-12-14.
 ### R-9 Cockpit hi-fi redesign, view by view
 - Area: `ui`, `docs` · Risk: `risk:medium`
 - Process: critique, directions and the theme system are done (PR #22, #23). Next is one approved hi-fi view at a time, then implementation in `ui_static/`.
+- Mockups so far: `docs/design/mockups/` (labelled as proposals).
 - Waiting on: owner choice of base theme and layout direction.
 - Done when: every view meets the design acceptance criteria (safety visible within 2 s, readable from 2 m, any tool view within 2 clicks, all current fields kept, no text cut off at 1280 px in PL/EN/SV).
 
@@ -99,3 +100,5 @@ Last reviewed: 2026-12-14.
 | – | Agent instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`) and this roadmap | #26 |
 | R-2 | SafetyGate limits, DME/DDE lock and other safety settings show `–` (limits with "not configured") when the server does not send them, never a default value or "unlocked" | #28 |
 | R-15 | Bus arbiter treats the klartext CLI, and klartext-mcp while connected to the car, as external bus holders | #27 |
+| R-16 | README (EN/PL/SV), cockpit screenshots and design mockups brought up to date | #31 |
+| R-17 | Cockpit marks KL30, RPM, speed, shield and bus arbiter as unknown (`–`, warning) while the event stream is disconnected, instead of keeping stale values or a green "Free" | #32 |
