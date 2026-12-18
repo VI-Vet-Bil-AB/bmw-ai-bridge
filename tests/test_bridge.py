@@ -10244,7 +10244,7 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
         calls_before = len(calls)
         r_exc = client2.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
         assert r_exc.status_code == 502 and r_exc.json()["error_code"] == "ERR_LIVE_READ_FAILED", (phase, r_exc.text)
-        assert r_exc.json()["ok"] is False and "scalars" not in r_exc.json()
+        assert r_exc.json()["ok"] is False and {"scalars", "readings"}.isdisjoint(r_exc.json())
         exc_jobs = [c for c in calls[calls_before:] if c["cmd"] != "enet_discover"]
         if phase == "discovery":
             assert exc_jobs == []
@@ -10264,6 +10264,8 @@ def test_arbiter_vehicle_context_generation_tracks_transport_and_failed_updates(
     # Same VIN, no target on either side: only the transport family changes (ENET -> D-CAN).
     gen_enet = arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
     assert isinstance(gen_enet, int)
+    # An alias of the same transport family keeps the generation.
+    assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ETHERNET", expect_generation=gen_enet) == gen_enet
     gen_dcan = arb.record_vehicle_context(vin="WBA00000000000000", interface="DCAN")
     assert gen_dcan != gen_enet
     assert arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", expect_generation=gen_enet) is None
