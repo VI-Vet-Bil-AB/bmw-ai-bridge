@@ -11106,8 +11106,11 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  state.sseLost = false; state.liveLatch = null; state.telemetryMode = 'live';\n"
         "  onSseState(snap('j', 0, 'j0'));\n const pj = pollLiveOnce(1); await tick();\n"
         "  reqs[reqs.length - 1].res(snap('j', 0, 'get-j'));\n await tick();\n"
+        "  onSseState(snap('j', 0, 'j0-fresh'));\n"
+        "  r.jVisible = [shown[shown.length - 1], state.liveCtxAwaitFresh];\n"
         "  const nReq = reqs.length;\n"
         "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'from-k' });\n await pj;\n"
+        "  r.jRetired = shown[shown.length - 1];\n"
         "  onSseState(snap('j', 0, 'j0-buffered'));\n"
         "  r.lateConflict = [state.liveCtxPending, reqs.length - nReq, shown[shown.length - 1], drawn.includes('from-k')];\n"
         # After k is confirmed, polling ignores the cached shield until a fresh event; a fresh busy
@@ -11116,13 +11119,15 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  reqs[reqs.length - 1].res(snap('k', 0, 'get-k'));\n await tick();\n"
         "  r.kRetry = [state.liveCtxPending, state.liveCtxInstance];\n"
         "  fire(0);\n reqs[reqs.length - 1].res(snap('k', 0, 'get-k2'));\n await tick();\n"
-        "  state.latest = { ok: true, tag: 'busy-cache', shield: { live_polling_allowed: false } };\n"
+        "  state.latest = { ok: true, tag: 'busy-cache', shield: { live_polling_allowed: false, reason: 'busy-cache' } };\n"
         "  const nS = samples.length; const pk = pollLiveOnce(1); await tick();\n"
         "  r.busyAwait = [pauses.length, samples.length - nS];\n"
         "  samples[samples.length - 1]({ ok: true, ui_instance: 'k', vehicle_context_generation: 0, tag: 'k-sample' });\n await pk;\n"
-        "  onSseState({ ...snap('k', 0, 'k-busy'), shield: { live_polling_allowed: false } });\n"
-        "  await pollLiveOnce(1);\n"
-        "  r.busy = [pauses.length, samples.length - nS, state.liveCtxAwaitFresh];\n"
+        "  r.kDrawn = drawn.filter((t) => t === 'k-sample').length;\n"
+        "  onSseState({ ...snap('k', 0, 'k-busy'), shield: { live_polling_allowed: false, reason: 'k-busy' } });\n"
+        "  const busyPoll = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS + 1) throw new Error('Busy shield dispatched a poll');\n await busyPoll;\n"
+        "  r.busy = [pauses.length, samples.length - nS, state.liveCtxAwaitFresh, pauses[pauses.length - 1]?.reason];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11151,6 +11156,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["sampleContradicted"] == ["f", True, False]
     # The fresh generation-0 view is retired at once (redrawn as stale) and the history is force-reset.
     assert r["genAdvance"] == [1, [["live", True]], False]
+    assert r["jVisible"] == [["j0-fresh", "same"], False]  # j is confirmed and its shield is on screen
+    assert r["jRetired"] == ["j0-fresh", "pending"]  # a poll answered by k hides j's shield at once
     assert r["lateConflict"] == [True, 1, ["j0-buffered", "pending"], False]
     assert r["kRetry"] == [True, "j"]
     assert r["incomplete"] == ["i", True]
@@ -11159,7 +11166,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["demo"] == 0
     assert r["demoStopped"] == [0, "DEMO"]
     assert r["busyAwait"] == [0, 1]  # the cache of a confirmation still waiting for a fresh event does not pause ...
-    assert r["busy"] == [1, 1, False]  # ... but a fresh busy event from the confirmed instance does
+    assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
+    assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
     # and after a confirmation only a fresh event from the confirmed instance is shown as current.
     assert r["shown"] == [
@@ -11173,8 +11181,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["i0-cur", "same"], ["i0-cur", "stale"],  # a current generation-0 view is retired by the late discovery
         ["i0-old", "stale"], ["i0", "same"],
         ["i0", "pending"], ["g0", "pending"], ["g5-plain", "pending"], ["i0", "pending"], ["g0-cached", "pending"],
-        ["i0", "pending"], ["j0", "pending"], ["i0", "pending"], ["j0-buffered", "pending"], ["i0", "pending"],
-        ["k-busy", "same"],
+        ["i0", "pending"], ["j0", "pending"], ["j0-fresh", "same"], ["j0-fresh", "pending"],
+        ["j0-buffered", "pending"], ["j0-fresh", "pending"], ["k-busy", "same"],
     ]
 
 
