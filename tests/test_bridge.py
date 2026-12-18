@@ -10876,7 +10876,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # and a newer context clears the previous telemetry before the sample is drawn. The context comes
     # from the response's own fields.
     resp_ctx = "const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);"
-    stale_ctx = 'if (respCtx === "stale") return;'
+    stale_ctx = 'if (respCtx === "stale") {'
     new_ctx = 'if (respCtx === "new") {'
     assert poll.index(guard) < poll.index(resp_ctx) < poll.index(stale_ctx) < poll.index(new_ctx)
     new_branch = poll[poll.index(new_ctx):]
@@ -10903,7 +10903,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # The latch notice is localized by the server, so liveErrorHtml relabels it on a language switch.
     # (The 503 payload's PL/EN/SV text is checked in test_wave14_zero_write_ui_cockpit_and_ai_shield.)
     # A response from another instance cannot switch instances if a switch happened while it was in flight.
-    late = "&& dispatchInstance !== state.liveCtxInstance) return;"
+    late = "&& dispatchInstance !== state.liveCtxInstance) {"
     assert late in poll and poll.index(late) < poll.index(resp_ctx)
     # The instance is captured before the request, not after the response arrived.
     assert poll.index("const dispatchInstance = state.liveCtxInstance;") < poll.index('await fetchJson("/api/live/sample"')
@@ -11154,6 +11154,18 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  const pendingBeforeP2 = state.liveCtxPending;\n"
         "  const nP2 = reqs.length; retryP.res(snap('p', 2, 'get-p2'));\n await tick();\n"
         "  r.pollMatch = [pendingBeforeP2, state.liveCtxPending, state.liveCtxInstance, state.liveCtxGen, drawn.includes('p-gen2b'), reqs.length - nP2, timers.size];\n"
+        # A latch is bus-wide: one read under an older generation (stale) still stops polling.
+        "  const nL = latches.length; const pst = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('p', 3, 'p3'));\n"
+        "  samples[samples.length - 1]({ ok: false, ui_instance: 'p', vehicle_context_generation: 2, bus_latched_unresolved: true, tag: 'p-stale-latch' });\n await pst;\n"
+        "  r.staleLatch = [latches.slice(nL), state.liveCtxGen, state.liveCtxPending];\n"
+        # A latch from another instance, dispatched before the first snapshot established one, still
+        # stops polling and starts a confirmation instead of leaving the first instance's view.
+        "  state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxEpoch += 1;\n"
+        "  const nL2 = latches.length; const nR = reqs.length; const pboot = pollLiveOnce(1); await tick();\n"
+        "  onSseState(snap('x', 0, 'x0'));\n"
+        "  samples[samples.length - 1]({ ok: false, ui_instance: 'y', vehicle_context_generation: 0, bus_latched_unresolved: true, tag: 'y-latch' });\n await pboot;\n"
+        "  r.bootLatch = [latches.slice(nL2), state.liveCtxInstance, state.liveCtxPending, reqs.length - nR];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
     )
@@ -11196,6 +11208,8 @@ def test_ui_instance_confirmation_behaviour() -> None:
     assert r["newerGen"] == [False, "m", 3, 1, 0]  # one retry; an answer newer than the event is adopted at once
     assert r["pollGen"] == [True, 3, False, 1]  # a poll at generation 2 rejects an answer at 1; asked again
     assert r["pollMatch"] == [True, False, "p", 2, False, 0, 0]  # a matching poll lets the retry finish; its sample stays hidden
+    assert r["staleLatch"] == [["p-stale-latch"], 3, False]  # a latch under an older generation still stops polling
+    assert r["bootLatch"] == [["y-latch"], "x", True, 1]  # another instance's latch stops polling and asks which runs
     assert r["kDrawn"] == 1  # the sample requested after the confirmation reaches the gauges
     assert r["busy"] == [1, 1, False, "k-busy"]  # ... but a fresh busy event from the confirmed instance does
     # Each new confirmation first redraws the cached snapshot as unknown; the answers' bodies never appear,
@@ -11215,6 +11229,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["j0-buffered", "pending"], ["j0-fresh", "pending"], ["k-busy", "same"],
         ["k-busy", "pending"], ["m0", "pending"], ["m2", "pending"], ["m1-late", "pending"], ["k-busy", "pending"],
         ["m2-retry", "pending"], ["k-busy", "pending"], ["p0", "pending"], ["k-busy", "pending"],
+        ["p3", "new"], ["x0", "first"], ["x0", "pending"],
     ]
 
 

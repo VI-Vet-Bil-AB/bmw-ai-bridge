@@ -1638,10 +1638,21 @@
       // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
       // A response from another server instance is never adopted here: noteLiveContext drops it and asks
       // /api/state which instance is running. One that arrives after such a switch is dropped as well.
+      // A latched bus is bus-wide: it stops polling whichever context the answer belongs to, and a latch
+      // from another instance still masks the current view and asks which instance is running.
       if (typeof data.ui_instance === "string" && data.ui_instance !== state.liveCtxInstance
-          && dispatchInstance !== state.liveCtxInstance) return;
+          && dispatchInstance !== state.liveCtxInstance) {
+        if (data.bus_latched_unresolved) {
+          showLiveLatch(data);
+          noteLiveContext(data.ui_instance, data.vehicle_context_generation);
+        }
+        return;
+      }
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
-      if (respCtx === "stale") return;
+      if (respCtx === "stale") {
+        if (data.bus_latched_unresolved) showLiveLatch(data);
+        return;
+      }
       // While the running instance is being confirmed no sample is shown; a latched bus still stops polling.
       if (respCtx === "pending") {
         if (data.bus_latched_unresolved) showLiveLatch(data);
