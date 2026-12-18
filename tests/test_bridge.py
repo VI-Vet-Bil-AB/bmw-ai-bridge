@@ -10748,16 +10748,21 @@ def test_ui_live_wait_message_behaviour() -> None:
             self.depth = 0
             self.found = False
 
+        # Only the grid's own tag is counted for nesting: void tags such as <br> have no end tag.
+        grid_tag = ""
+
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
             a = dict(attrs)
             if self.depth:
-                self.depth += 1
+                if tag == self.grid_tag:
+                    self.depth += 1
                 self.found = self.found or a.get("data-i18n") == "empty_telemetry"
             elif a.get("id") == "raw-readings-grid":
+                self.grid_tag = tag
                 self.depth = 1
 
         def handle_endtag(self, tag: str) -> None:
-            if self.depth:
+            if self.depth and tag == self.grid_tag:
                 self.depth -= 1
 
     parser = _IdleInGrid()
@@ -10779,7 +10784,7 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const state = { liveLatch: null };\n"
         "function setMode(m) { state.mode = m; }\n"
         # Every Start dispatches one poll, while polling is active and for the current generation.
-        "const polls = [];\n function pollLiveOnce(gen) { polls.push({ active: state.pollingActive === true, gen }); }\n"
+        "const polls = [];\n function pollLiveOnce(gen) { polls.push({ active: state.pollingActive === true && gen === state.pollingGen, gen }); }\n"
         # A clearInterval spy notes how many polls had been dispatched when the simulation timer stopped.
         "const cleared = [];\n const clearInterval = (t) => { cleared.push([t, polls.length]); };\n"
         + fn("cancelLivePoll") + "\n" + fn("stopDemoMode") + "\n"
@@ -10790,7 +10795,7 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const r = [];\n const startChecks = [];\n"
         # Each Start dispatches exactly one poll, while active, for the generation still current when Start returns.
         "function start() { const n = polls.length; startLivePolling(); const p = polls[n];\n"
-        "  startChecks.push(polls.length === n + 1 && Boolean(p && p.active && p.gen === state.pollingGen)); }\n"
+        "  startChecks.push(polls.length === n + 1 && state.pollingActive === true && Boolean(p && p.active && p.gen === state.pollingGen)); }\n"
         "start(); r.push(state.telemetryMode, grid.innerHTML.includes('data-live-wait')); stopLivePolling();\n"
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; start();\n"
         "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
