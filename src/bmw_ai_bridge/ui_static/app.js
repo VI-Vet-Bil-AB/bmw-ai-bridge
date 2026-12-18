@@ -138,6 +138,7 @@
 
     pollingTimer: null,
     pollingActive: false,
+    sseLost: false,
     pollingYielded: false,
     demoTimer: null,
     demoTick: 0,
@@ -277,9 +278,24 @@
     $("#yield-banner").classList.remove("hidden");
   }
 
-  function applyStateSnapshot(st) {
-    if (!st || !st.ok) return;
-    state.latest = st;
+  // While the event stream is down the last snapshot is stale: live readings, shield and
+  // arbiter state are shown as unknown ("–", warning), never as the last value or as free.
+  function staleView(st) {
+    const vctx = { ...(st.vehicle_context || {}), voltage_v: null, rpm: null, vehicle_speed_kmh: null };
+    const noSse = { pl: "Brak strumienia SSE: stan nieznany", en: "No SSE stream: state unknown", sv: "Ingen SSE-ström: läget okänt" };
+    const shield = {
+      shield_state: "UNKNOWN",
+      live_polling_allowed: st.shield?.live_polling_allowed,
+      reason_pl: noSse.pl,
+      reason_i18n: noSse,
+    };
+    return { ...st, vehicle_context: vctx, shield, arbiter: {} };
+  }
+
+  function applyStateSnapshot(raw) {
+    if (!raw || !raw.ok) return;
+    state.latest = raw;
+    const st = state.sseLost ? staleView(raw) : raw;
 
     const ai = st.ai_state || {};
     const shield = st.shield || {};
@@ -324,7 +340,9 @@
         EXTERNAL_BMW_TOOL: L("Zewnętrzne narzędzie BMW", "External BMW tool", "Externt BMW-verktyg"),
         UNKNOWN: L("Status magistrali nieznany", "Bus status unknown", "Bussens status okänd"),
       };
-      $("#shield-text").textContent = `${labels[shState] || shState}${rem}`;
+      $("#shield-text").textContent = state.sseLost
+        ? L("Status magistrali nieznany (brak SSE)", "Bus status unknown (no SSE)", "Status för bussen okänd (ingen SSE)")
+        : `${labels[shState] || shState}${rem}`;
     }
     sp.title = shield.reason_i18n?.[state.lang] || shield.reason_pl || "";
 
@@ -621,7 +639,7 @@
     const unres = arb.unresolved_operation || {};
     const rawOwner = String(arb.owner || "");
     const holder = (arb.locked && rawOwner && rawOwner.toLowerCase() !== "none") ? rawOwner : "";
-    const esysOpen = Boolean(arb.esys_server_connection_open);
+    const esysOpen = arb.esys_server_connection_open === true;
 
     const badge = $("#arb-state-badge");
     // Missing shield state is unknown, never "free" (same rule as the header pill).
@@ -645,13 +663,13 @@
     }
 
     const extProcs = Array.isArray(arb.external_bmw_processes) ? arb.external_bmw_processes : [];
-    const extState = arb.external_bus_state?.state || "clear";
+    const extState = arb.external_bus_state?.state || "–";
     const arbRows = [
       [L("Tarcza priorytetu AI", "AI priority shield", "AI-prioritetsskydd"), shield.shield_state || "–"],
       [L("Posiadacz magistrali", "Bus lock owner", "Bussens låsägare"), holder || (esysOpen ? "esys_server" : (shState === "CLEAR" && !arb.locked ? L("brak (wolna)", "none (free)", "ingen (ledig)") : "–"))],
-      [L("Sesja E-Sys Server", "E-Sys Server session", "E-Sys Server-session"), esysOpen ? L("Aktywna", "Open", "Öppen") : L("Zamknięta", "Closed", "Stängd")],
+      [L("Sesja E-Sys Server", "E-Sys Server session", "E-Sys Server-session"), typeof arb.esys_server_connection_open !== "boolean" ? "–" : (esysOpen ? L("Aktywna", "Open", "Öppen") : L("Zamknięta", "Closed", "Stängd"))],
       [L("Zewnętrzne procesy BMW", "External BMW processes", "Externa BMW-processer"), extProcs.length ? extProcs.join(", ") : extState],
-      [L("Blokada unresolved", "Unresolved latch", "Olöst spärr"), unres.active ? `${L("Aktywna", "Active", "Aktiv")} (${unres.operation || L("nieznana", "unknown", "okänd")})` : L("Brak", "None", "Ingen")],
+      [L("Blokada unresolved", "Unresolved latch", "Olöst spärr"), unres.active ? `${L("Aktywna", "Active", "Aktiv")} (${unres.operation || L("nieznana", "unknown", "okänd")})` : ("unresolved_operation" in arb ? L("Brak", "None", "Ingen") : "–")],
       [L("Tryb serwera UI", "UI server mode", "UI-serverns läge"), L("Zero-Write (brak endpointów zapisu)", "Zero-Write (no write endpoints)", "Zero-Write (inga skrivendpoints)")],
     ];
     $("#arbiter-details").innerHTML = renderKvTable(arbRows);
@@ -1742,19 +1760,25 @@
     es.addEventListener("state", (ev) => {
       try {
         const parsed = JSON.parse(ev.data);
+        state.sseLost = false;
         el.classList.add("connected");
         el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
         applyStateSnapshot(parsed);
       } catch (_) {}
     });
     es.onerror = () => {
+      state.sseLost = true;
       el.classList.remove("connected");
       el.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream", "Återansluter dataström"))}</span>`;
-      const sp = $("#shield-pill");
-      if (sp) {
-        sp.classList.remove("state-ok", "state-danger");
-        sp.classList.add("state-warn");
-        $("#shield-text").textContent = L("Status magistrali nieznany (brak SSE)", "Bus status unknown (no SSE)", "Status för bussen okänd (ingen SSE)");
+      if (state.latest) {
+        applyStateSnapshot(state.latest);
+      } else {
+        const sp = $("#shield-pill");
+        if (sp) {
+          sp.classList.remove("state-ok", "state-danger");
+          sp.classList.add("state-warn");
+          $("#shield-text").textContent = L("Status magistrali nieznany (brak SSE)", "Bus status unknown (no SSE)", "Status för bussen okänd (ingen SSE)");
+        }
       }
     };
   }
@@ -2188,6 +2212,8 @@
     const sseEl = $("#sse-status");
     if (sseEl && sseEl.classList.contains("connected")) {
       sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Strumień SSE aktywny", "SSE stream active", "SSE-ström aktiv"))}</span>`;
+    } else if (sseEl && state.sseLost) {
+      sseEl.innerHTML = `<span class="status-dot" aria-hidden="true"></span><span>${esc(L("Ponawianie strumienia", "Reconnecting stream", "Återansluter dataström"))}</span>`;
     }
     if (state.latest) applyStateSnapshot(state.latest);
     if (state.istaTitle?.labels) setIstaTitle(state.istaTitle.labels, state.istaTitle.suffix);

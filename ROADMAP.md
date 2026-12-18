@@ -101,3 +101,4 @@ Last reviewed: 2026-12-18.
 | R-2 | SafetyGate limits, DME/DDE lock and other safety settings show `–` (limits with "not configured") when the server does not send them, never a default value or "unlocked" | #28 |
 | R-15 | Bus arbiter treats the klartext CLI, and klartext-mcp while connected to the car, as external bus holders | #27 |
 | R-16 | README (EN/PL/SV), cockpit screenshots and design mockups brought up to date | #31 |
+| R-17 | Cockpit marks KL30, RPM, speed, shield and bus arbiter as unknown (`–`, warning) while the event stream is disconnected, instead of keeping stale values or a green "Free" | #32 |
