@@ -10743,10 +10743,12 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const emptyTelemetryHtml = () => 'IDLE';\n"
         # First load: no telemetry source yet, the grid holds the shipped idle markup.
         "const state = { liveLatch: null };\n"
-        "function stopDemoMode() {}\n function setMode(m) { state.mode = m; }\n"
+        "function setMode(m) { state.mode = m; }\n"
         # Every Start dispatches one poll, while polling is active and for the current generation.
         "const polls = [];\n function pollLiveOnce(gen) { polls.push(state.pollingActive === true && gen === state.pollingGen); }\n"
-        + fn("cancelLivePoll") + "\n"
+        # A clearInterval spy notes how many polls had been dispatched when the simulation timer stopped.
+        "const cleared = [];\n const clearInterval = (t) => { cleared.push([t, polls.length]); };\n"
+        + fn("cancelLivePoll") + "\n" + fn("stopDemoMode") + "\n"
         "const INSTRUMENTS = {};\n function updateInstrument() {}\n function resetPeaks() {}\n function drawAllCharts() {}\n"
         "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
         + fn("liveWaitHtml") + "\n" + fn("resetTelemetryBuffer") + "\n"
@@ -10768,8 +10770,11 @@ def test_ui_live_wait_message_behaviour() -> None:
         # The same forced reset when polling is off shows the idle hint.
         "stopLivePolling(); grid.innerHTML = 'SAMPLE'; resetTelemetryBuffer('live', true); r.push(grid.innerHTML);\n"
         # Restart from the demo source: the source becomes live and the demo readings give way to the wait.
-        "state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; startLivePolling();\n"
+        "stopLivePolling(); state.telemetryMode = 'demo'; state.demoTimer = 77; grid.innerHTML = 'DEMO';\n"
+        "const pollsBefore = polls.length; startLivePolling();\n"
         "r.push(state.telemetryMode, state.mode, grid.innerHTML.includes('data-live-wait'));\n"
+        # The running simulation is cancelled before the live poll is dispatched.
+        "r.push(state.demoTimer, JSON.stringify(cleared) === JSON.stringify([[77, pollsBefore]]));\n"
         "r.push(polls);\n"
         "console.log(JSON.stringify(r));\n"
     )
@@ -10778,4 +10783,4 @@ def test_ui_live_wait_message_behaviour() -> None:
     result = json.loads(out.stdout)
     starts = script.count("startLivePolling();")
     assert result.pop() == [True] * starts
-    assert result == ["live", True, True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True]
+    assert result == ["live", True, True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True, None, True]
