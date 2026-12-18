@@ -10727,23 +10727,32 @@ def test_ui_live_wait_message_behaviour() -> None:
     def fn(name: str) -> str:
         return app_js[app_js.index(f"function {name}("):].split("\n  }\n", 1)[0] + "\n  }"
 
+    index_html = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "index.html").read_text(encoding="utf-8")
+    grid_start = index_html.index('id="raw-readings-grid">') + len('id="raw-readings-grid">')
+    initial_grid = index_html[grid_start:index_html.index("</div>\n          </div>", grid_start) + len("</div>")]
+    assert 'data-i18n="empty_telemetry"' in initial_grid
     script = (
         "const cls = () => ({ add() {}, remove() {}, contains() { return true; } });\n"
-        "const grid = { innerHTML: '' };\n"
+        f"const INITIAL = {json.dumps(initial_grid)};\n"
+        "const grid = { innerHTML: INITIAL };\n"
         "const $ = (sel) => sel === '#raw-readings-grid' ? grid\n"
         "  : sel === '#raw-readings-grid [data-live-wait]' ? (grid.innerHTML.includes('data-live-wait') ? {} : null)\n"
-        "  : sel === '#raw-readings-grid [data-i18n=\"empty_telemetry\"]' ? (grid.innerHTML === 'IDLE' ? {} : null)\n"
+        "  : sel === '#raw-readings-grid [data-i18n=\"empty_telemetry\"]' ? (grid.innerHTML === 'IDLE' || grid.innerHTML.includes('data-i18n=\"empty_telemetry\"') ? {} : null)\n"
         "  : { classList: cls() };\n"
         "const Lspan = (pl, en, sv) => en;\n"
         "const emptyTelemetryHtml = () => 'IDLE';\n"
-        "const state = { liveLatch: null, telemetryMode: 'live' };\n"
-        "function cancelLivePoll() {}\n function stopDemoMode() {}\n function setMode(m) { state.mode = m; }\n"
-        "function pollLiveOnce() {}\n"
+        # First load: no telemetry source yet, the grid holds the shipped idle markup.
+        "const state = { liveLatch: null };\n"
+        "function stopDemoMode() {}\n function setMode(m) { state.mode = m; }\n"
+        # Every Start dispatches one poll, while polling is active and for the current generation.
+        "const polls = [];\n function pollLiveOnce(gen) { polls.push(state.pollingActive === true && gen === state.pollingGen); }\n"
+        + fn("cancelLivePoll") + "\n"
         "const INSTRUMENTS = {};\n function updateInstrument() {}\n function resetPeaks() {}\n function drawAllCharts() {}\n"
         "const L = (pl, en, sv) => en;\n const liveErrorHtml = (d) => 'LATCH:' + d.error;\n"
         + fn("liveWaitHtml") + "\n" + fn("resetTelemetryBuffer") + "\n"
         + fn("stopLivePolling") + "\n" + fn("startLivePolling") + "\n"
         "const r = [];\n"
+        "startLivePolling(); r.push(state.telemetryMode, grid.innerHTML.includes('data-live-wait')); stopLivePolling();\n"
         "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling();\n"
         "r.push(grid.innerHTML.includes('data-live-wait') && grid.innerHTML.includes('Waiting for a live reading'), state.liveLatch);\n"
         "stopLivePolling(); r.push(grid.innerHTML);\n"  # waiting -> idle
@@ -10761,8 +10770,12 @@ def test_ui_live_wait_message_behaviour() -> None:
         # Restart from the demo source: the source becomes live and the demo readings give way to the wait.
         "state.telemetryMode = 'demo'; grid.innerHTML = 'DEMO'; startLivePolling();\n"
         "r.push(state.telemetryMode, state.mode, grid.innerHTML.includes('data-live-wait'));\n"
+        "r.push(polls);\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True]
+    result = json.loads(out.stdout)
+    starts = script.count("startLivePolling();")
+    assert result.pop() == [True] * starts
+    assert result == ["live", True, True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True, True, "IDLE", "live", "live", True]
