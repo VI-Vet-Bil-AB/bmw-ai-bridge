@@ -149,6 +149,8 @@
     lastLiveVin: "",
     liveCtxGen: null,
     liveCtxInstance: "",
+    liveCtxRetired: new Set(),
+    lastLiveVinCtx: "",
     autoFollowGen: 0,
     esysFileGen: 0,
     csSearchGen: 0,
@@ -336,8 +338,14 @@
     // the vehicle is not cancelled.
     // A change of the displayed VIN (also the AI-state fallback, which the generation does not cover)
     // starts a new poll generation as well, so a sample in flight for the previous vehicle is discarded.
-    const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);
-    if (vin) state.lastLiveVin = vin;
+    // Only a change within the context the previous VIN was seen in counts: when the context advanced
+    // in between (for example a sample for the new vehicle arrived first), the reset already happened.
+    const ctxKey = `${state.liveCtxInstance}:${state.liveCtxGen}`;
+    const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);
+    if (vin) {
+      state.lastLiveVin = vin;
+      state.lastLiveVinCtx = ctxKey;
+    }
     if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {
       if (vinChanged && state.pollingActive) restartLivePolling();
       resetTelemetryBuffer("live", true);
@@ -1362,8 +1370,9 @@
 
   // Tracks the vehicle context that live telemetry belongs to: the UI server instance plus the
   // arbiter's context generation (which restarts from zero with the server). Returns "unknown" without
-  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance,
-  // "new" for a newer generation or another instance (adopted), and "same" otherwise.
+  // a generation, "first" for the first one seen, "stale" for an older generation of the same instance
+  // or any generation of a retired instance, "new" for a newer generation or another instance
+  // (adopted; the previous instance is retired), and "same" otherwise.
   function noteLiveContext(instance, gen) {
     if (!Number.isInteger(gen)) return "unknown";
     const inst = typeof instance === "string" ? instance : "";
@@ -1373,6 +1382,8 @@
       return "first";
     }
     if (inst !== state.liveCtxInstance) {
+      if (state.liveCtxRetired.has(inst)) return "stale";
+      state.liveCtxRetired.add(state.liveCtxInstance);
       state.liveCtxGen = gen;
       state.liveCtxInstance = inst;
       return "new";
@@ -1402,6 +1413,7 @@
       const preset = $("#gauge-preset").value || "cockpit_sport_gauges";
       ac = new AbortController();
       state.pollingAbort = ac;
+      const dispatchCtx = `${state.liveCtxInstance}:${state.liveCtxGen}`;
       const data = await fetchJson("/api/live/sample", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1414,6 +1426,12 @@
       // previous context's samples, peaks and timing first, so charts and CSV never mix vehicles.
       const respCtx = noteLiveContext(data.ui_instance, data.vehicle_context_generation);
       if (respCtx === "stale") return;
+      // A response without a context (a yield or an error) that arrives after the context changed
+      // belongs to the previous context: it may not pause or clear the new one. A latched bus still stops.
+      if (respCtx === "unknown" && dispatchCtx !== `${state.liveCtxInstance}:${state.liveCtxGen}`) {
+        if (data.bus_latched_unresolved) stopLivePolling();
+        return;
+      }
       if (respCtx === "new") {
         resetTelemetryBuffer("live", true);
         // The cached snapshot now describes an older context: show its vehicle details as unknown.

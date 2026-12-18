@@ -10273,10 +10273,27 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r9.json()["vehicle_context_generation"] == gen_end
     inst = r9.json()["ui_instance"]
     assert isinstance(inst, str) and inst
+    # The response carries the generation the final record returned, not a later status read: a clear
+    # right after the record moves the arbiter on, and the sample keeps the recorded (now older) value.
+    captured: dict[str, int] = {}
+
+    def _record_then_clear(**kw):
+        res = real_record(**kw)
+        if "rpm" in kw and kw.get("expect_generation") is not None and res is not None:
+            captured["gen"] = res
+            real_record.__self__.clear_vehicle_context()
+        return res
+
+    monkeypatch.setattr(arb, "record_vehicle_context", _record_then_clear)
+    r10 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    monkeypatch.setattr(arb, "record_vehicle_context", real_record)
+    assert r10.status_code == 200, r10.text
+    assert r10.json()["vehicle_context_generation"] == captured["gen"]
+    assert arb.status()["vehicle_context_generation"] > captured["gen"]
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
     assert st4["ui_instance"] == inst
-    assert st4["arbiter"]["vehicle_context_generation"] == gen_end
+    assert st4["arbiter"]["vehicle_context_generation"] == arb.status()["vehicle_context_generation"]
     st2 = client2.get("/api/state").json()
     assert isinstance(st2["ui_instance"], str) and st2["ui_instance"] and st2["ui_instance"] != inst
 
@@ -10528,31 +10545,21 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     behind_fn = js_function("behindView")
     assert 'shield_state: "UNKNOWN"' in behind_fn and "vehicle_context: {}" in behind_fn and "arbiter: {}" in behind_fn
     assert 'vin: ""' in behind_fn
-    assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin);" in snapshot
+    assert "const vinChanged = Boolean(vin && state.lastLiveVin && vin !== state.lastLiveVin && state.lastLiveVinCtx === ctxKey);" in snapshot
     assert 'if (state.telemetryMode === "live" && (vinChanged || ctxChange === "new")) {' in snapshot
     assert "if (vinChanged && state.pollingActive) restartLivePolling();" in snapshot
     assert snapshot.count("restartLivePolling()") == 1
     assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
-    # Behaviour of the context tracker, run in node where available.
-    note_fn = js_function("noteLiveContext") + "\n  }"
-    node_bin = shutil.which("node")
-    if node_bin:
-        script = (
-            "const state = { liveCtxGen: null, liveCtxInstance: '' };\n" + note_fn + "\n"
-            "const r = [];\n"
-            "r.push(noteLiveContext('a', undefined));\n"  # unknown
-            "r.push(noteLiveContext('a', 3));\n"  # first
-            "r.push(noteLiveContext('a', 3));\n"  # same (replayed snapshot)
-            "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
-            "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
-            "r.push(state.liveCtxGen);\n"  # older generation did not roll back
-            "r.push(noteLiveContext('b', 1));\n"  # new (restarted server counts from zero)
-            "r.push(noteLiveContext('b', 1));\n"  # same
-            "console.log(JSON.stringify(r));\n"
-        )
-        out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
-        assert out.returncode == 0, out.stderr
-        assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same"]
+    # The VIN restart counts only within the context the previous VIN was seen in.
+    assert "state.lastLiveVinCtx === ctxKey" in snapshot
+    # A context-free response (yield or error) that arrives after the context changed is ignored, while
+    # a latched bus still stops polling.
+    poll_src = js_function("pollLiveOnce")
+    unver = poll_src[poll_src.index('if (respCtx === "unknown" && dispatchCtx !=='):]
+    unver = unver[:unver.index("\n      }\n")]
+    assert "if (data.bus_latched_unresolved) stopLivePolling();" in unver and "return;" in unver
+    assert poll_src.index("const dispatchCtx =") < poll_src.index('await fetchJson("/api/live/sample"')
+    assert poll_src.index('if (respCtx === "unknown" && dispatchCtx !==') < poll_src.index("ERR_AI_PRIORITY_YIELD")
     # Stop and restart share one cancellation: timer, abort and generation bump.
     cancel = js_function("cancelLivePoll")
     assert "clearTimeout(state.pollingTimer);" in cancel
@@ -10592,3 +10599,29 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
+
+def test_ui_live_context_tracker_behaviour() -> None:
+    """noteLiveContext in app.js, run in node: generations, replays, restarts and retired instances."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node is not installed: the live context tracker behaviour is not exercised")
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    note_fn = app_js[app_js.index("function noteLiveContext("):].split("\n  }\n", 1)[0] + "\n  }"
+    script = (
+        "const state = { liveCtxGen: null, liveCtxInstance: '', liveCtxRetired: new Set() };\n" + note_fn + "\n"
+        "const r = [];\n"
+        "r.push(noteLiveContext('a', undefined));\n"  # unknown
+        "r.push(noteLiveContext('a', 3));\n"  # first
+        "r.push(noteLiveContext('a', 3));\n"  # same (replayed snapshot)
+        "r.push(noteLiveContext('a', 4));\n"  # new (discovery / switch / clear)
+        "r.push(noteLiveContext('a', 3));\n"  # stale (delayed snapshot or old response)
+        "r.push(state.liveCtxGen);\n"  # the older generation did not roll back
+        "r.push(noteLiveContext('b', 1));\n"  # new (restarted server counts from zero)
+        "r.push(noteLiveContext('b', 1));\n"  # same
+        "r.push(noteLiveContext('a', 9));\n"  # stale: a retired instance, even with a higher counter
+        "r.push(state.liveCtxInstance, state.liveCtxGen);\n"  # still instance b at generation 1
+        "console.log(JSON.stringify(r));\n"
+    )
+    out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["unknown", "first", "same", "new", "stale", 4, "new", "same", "stale", "b", 1]
