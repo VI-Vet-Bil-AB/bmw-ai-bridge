@@ -1,6 +1,6 @@
 # ROADMAP.md
 
-Planned and open work for Vi Vet Bil AB's `bmw-ai-bridge`. Upstream's own list is in the README under "Roadmap & Known Limitations"; items here that come from it say so.
+Planned and open work for Vi Vet Bil AB's `bmw-ai-bridge`. Items that come from the original project's roadmap are marked "(upstream)": R-10 to R-13.
 
 Last reviewed: 2026-12-18.
 
