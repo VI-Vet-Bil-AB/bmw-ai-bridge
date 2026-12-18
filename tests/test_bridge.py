@@ -10604,8 +10604,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A latch notice survives a later forced reset until polling is started again.
     start_fn = js_function("startLivePolling")
     # Restarting replaces the latch notice on screen too, even when the mode stays "live".
-    assert start_fn.index("const hadLatch = Boolean(state.liveLatch);") < start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch) {")
-    restart_latch = start_fn[start_fn.index("if (hadLatch) {"):]
+    assert start_fn.index("const hadLatch = Boolean(state.liveLatch);") < start_fn.index("state.liveLatch = null;") < start_fn.index('resetTelemetryBuffer("live");') < start_fn.index("if (hadLatch || $('#raw-readings-grid [data-i18n=\"empty_telemetry\"]')) {")
+    restart_latch = start_fn[start_fn.index("if (hadLatch || "):]
     assert "emptyTelemetryHtml" not in restart_latch
     assert '$("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;' in restart_latch
     # Stop replaces only that wait message with the idle hint.
@@ -10731,6 +10731,7 @@ def test_ui_live_wait_message_behaviour() -> None:
         "const grid = { innerHTML: '' };\n"
         "const $ = (sel) => sel === '#raw-readings-grid' ? grid\n"
         "  : sel === '#raw-readings-grid [data-live-wait]' ? (grid.innerHTML.includes('data-live-wait') ? {} : null)\n"
+        "  : sel === '#raw-readings-grid [data-i18n=\"empty_telemetry\"]' ? (grid.innerHTML === 'IDLE' ? {} : null)\n"
         "  : { classList: cls() };\n"
         "const Lspan = (pl, en, sv) => en;\n"
         "const emptyTelemetryHtml = () => 'IDLE';\n"
@@ -10747,8 +10748,11 @@ def test_ui_live_wait_message_behaviour() -> None:
         "grid.innerHTML = 'SAMPLE'; stopLivePolling(); r.push(grid.innerHTML);\n"  # reading stays
         "grid.innerHTML = 'ERROR'; stopLivePolling(); r.push(grid.innerHTML);\n"  # error stays
         "grid.innerHTML = 'SAMPLE'; startLivePolling(); r.push(grid.innerHTML);\n"  # no latch: history stays
+        # Latch -> restart -> stop -> start again: the idle hint never stays while polling is on.
+        "grid.innerHTML = 'LATCH'; state.liveLatch = { error: 'x' }; startLivePolling(); stopLivePolling(); startLivePolling();\n"
+        "r.push(grid.innerHTML.includes('data-live-wait'));\n"
         "console.log(JSON.stringify(r));\n"
     )
     out = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE"]
+    assert json.loads(out.stdout) == [True, None, "IDLE", "SAMPLE", "ERROR", "SAMPLE", True]

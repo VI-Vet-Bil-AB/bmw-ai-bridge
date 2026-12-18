@@ -1643,8 +1643,9 @@
     const hadLatch = Boolean(state.liveLatch);
     state.liveLatch = null;
     resetTelemetryBuffer("live");
-    if (hadLatch) {
+    if (hadLatch || $('#raw-readings-grid [data-i18n="empty_telemetry"]')) {
       // Polling is on (possibly paused): a neutral wait, not the idle "start a read" instruction.
+      // Real readings are kept; only a latch notice or the idle hint is replaced.
       // Written after the mode reset, so a reset from another mode cannot replace it.
       $("#raw-readings-grid").innerHTML = `<div class="empty-box" data-live-wait><p>${Lspan("Oczekiwanie na odczyt live…", "Waiting for a live reading…", "Väntar på live-avläsning…")}</p></div>`;
     }
