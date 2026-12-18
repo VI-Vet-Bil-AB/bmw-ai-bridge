@@ -1246,6 +1246,23 @@ def create_ui_app(
         vin_hint = str(vctx.get("vin") or "").strip().upper()
         if vin_hint and not is_valid_vin(vin_hint):
             vin_hint = ""
+        # Context generation read with vctx; a sample is recorded only if the context is still the same.
+        raw_gen = arb_pre.get("vehicle_context_generation")
+        start_ctx_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else -1
+
+        def _vehicle_changed_payload() -> dict[str, Any]:
+            msg_pl = "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono."
+            return {
+                "ok": False,
+                "error_code": "ERR_VEHICLE_MISMATCH",
+                "error": msg_pl,
+                "error_i18n": {
+                    "pl": msg_pl,
+                    "en": "The vehicle changed during the reading. The result was discarded.",
+                    "sv": "Bilen byttes under avläsningen. Resultatet kastades.",
+                },
+                "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+            }
 
         def _poll_once() -> tuple[int, dict[str, Any]]:
             # Re-verify shield right before bus acquire
@@ -1256,6 +1273,7 @@ def create_ui_app(
                 client = _get_ista_net()
                 eff_enet_ip = enet_ip
                 eff_vin_hint = vin_hint
+                expect_gen = start_ctx_gen
                 # Auto-discover ENET/DoIP vehicle IP when UI process has no cached/configured target IP
                 if _owns_ista_net and _ui_iface_family(interface) == "enet" and not eff_enet_ip:
                     now_m = time.monotonic()
@@ -1324,13 +1342,17 @@ def create_ui_app(
                             _ui_enet_cache["vin"] = cand_vin
                             _ui_enet_cache["ts"] = time.monotonic()
                         try:
-                            eff_arbiter.record_vehicle_context(
+                            new_gen = eff_arbiter.record_vehicle_context(
                                 interface=interface,
                                 target_ip=cand_ip,
                                 vin=cand_vin,
+                                expect_generation=expect_gen,
                             )
                         except Exception:
-                            pass
+                            new_gen = expect_gen  # nothing was recorded; the context is unchanged by this poll
+                        if new_gen is None:
+                            return 409, _vehicle_changed_payload()
+                        expect_gen = new_gen
                 readings: dict[str, Any] = {}
                 scalars: dict[str, Any] = {}
                 skipped_channels: list[str] = []
@@ -1423,26 +1445,16 @@ def create_ui_app(
                     with _ui_enet_cache_lock:
                         _ui_enet_cache["ts"] = 0.0
                 elif ok_channels > 0:
-                    # The vehicle context may have changed while this poll was reading (an aborted fetch
-                    # does not stop the read here). Readings from the previous vehicle are not recorded.
-                    cur_vin = str((eff_arbiter.last_vehicle() or {}).get("vin") or "").strip().upper()
-                    if cur_vin and cur_vin != eff_vin_hint:
-                        return 409, {
-                            "ok": False,
-                            "error_code": "ERR_VEHICLE_MISMATCH",
-                            "error": "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono.",
-                            "error_i18n": {
-                                "pl": "Pojazd zmienił się w trakcie odczytu. Wynik odrzucono.",
-                                "en": "The vehicle changed during the reading. The result was discarded.",
-                                "sv": "Bilen byttes under avläsningen. Resultatet kastades.",
-                            },
-                            "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
-                        }
+                    # The vehicle context may have changed or been cleared while this poll was reading (an
+                    # aborted fetch does not stop the read here). The sample is recorded only if the context
+                    # is still at the generation this poll started from, checked under the arbiter lock.
+                    recorded_gen: int | None = None
                     try:
                         rpm_sc = scalars.get("rpm") if isinstance(scalars.get("rpm"), dict) else None
                         ibs_sc = scalars.get("ibs") if isinstance(scalars.get("ibs"), dict) else None
                         spd_sc = scalars.get("vehicle_speed") if isinstance(scalars.get("vehicle_speed"), dict) else None
-                        eff_arbiter.record_vehicle_context(
+                        recorded_gen = eff_arbiter.record_vehicle_context(
+                            expect_generation=expect_gen,
                             interface=interface,
                             target_ip=eff_enet_ip,
                             vin=eff_vin_hint,
@@ -1451,7 +1463,9 @@ def create_ui_app(
                             voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
                         )
                     except Exception:
-                        pass
+                        recorded_gen = -1  # recording failed for another reason; keep the readings as before
+                    if recorded_gen is None:
+                        return 409, _vehicle_changed_payload()
                 return 200, {
                     "ok": not all_failed,
                     **({"error_code": "ERR_ALL_CHANNELS_FAILED", "error": "All telemetry channel reads failed."} if all_failed else {}),

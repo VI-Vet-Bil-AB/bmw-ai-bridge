@@ -10054,6 +10054,10 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
                 # Another vehicle is selected while this poll is still reading.
                 self.mode = "ok"
                 arb.record_vehicle_context(vin="WBA00000000000001", interface="ENET", target_ip="169.254.3.13")
+            if self.mode == "clear_mid_read":
+                # A new vehicle_connect clears the context while this poll is still reading.
+                self.mode = "ok"
+                arb.clear_vehicle_context()
             if self.mode == "ro_clean_break":
                 return {
                     "ok": False,
@@ -10146,7 +10150,13 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert all(isinstance(ei_stale[k], str) and ei_stale[k].strip() for k in ("pl", "en", "sv"))
     v_now = arb.last_vehicle()
     assert v_now.get("vin") == "WBA00000000000001" and v_now.get("target_ip") == "169.254.3.13"
-    assert v_now.get("rpm") is None and v_now.get("vehicle_speed_kmh") is None
+    assert all(v_now.get(k) is None for k in ("rpm", "vehicle_speed_kmh", "voltage_v"))
+    # A context cleared mid-read (vehicle_connect to another target) is not refilled with the old sample.
+    arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
+    holder[0].mode = "clear_mid_read"
+    r_cleared = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_cleared.status_code == 409 and r_cleared.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_cleared.text
+    assert arb.last_vehicle() == {}
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
@@ -10357,7 +10367,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     lang = js_function("applyUiLang")
     assert '$$("#gauge-preset option[data-group]").forEach((opt) => {' in lang
     assert "opt.textContent = presetOptionLabel(opt.value, v);" in lang
-    assert "gauge-preset" not in lang.replace('$$("#gauge-preset optgroup[data-group]")', "").replace('$$("#gauge-preset option[data-group]")', "")
+    # No rebuild of the select and no change of the selected preset on a language switch.
+    assert "loadTelemetryPresets(" not in lang
+    assert not re.search(r"gauge-preset[^;]*\.(innerHTML|value|selectedIndex)\s*=", lang)
     label = js_function("presetOptionLabel")
     assert "v.name_i18n?.[state.lang] || v.name" in label
 

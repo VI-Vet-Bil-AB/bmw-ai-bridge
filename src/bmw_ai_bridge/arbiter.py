@@ -1036,6 +1036,9 @@ class VehicleBusArbiter:
         self._lock = threading.RLock()
         self._lease: BusLease | None = None
         self._last_vehicle: dict[str, Any] = {}
+        # Bumped whenever the vehicle identity (VIN or target) changes or the context is cleared, so a
+        # caller that read the context earlier can tell that it now describes another vehicle.
+        self._vehicle_ctx_gen: int = 0
         self._esys_server_connection_open: bool = False
         self._esys_server_session: dict[str, str] = {}
         self._session_generation: int = 0
@@ -1277,6 +1280,7 @@ class VehicleBusArbiter:
         """Clears cached vehicle identity and telemetry (e.g., before starting a new vehicle_connect attempt)."""
         with self._lock:
             self._last_vehicle.clear()
+            self._vehicle_ctx_gen += 1
 
     def get_esys_server_session(self) -> dict[str, str]:
         with self._lock:
@@ -1966,6 +1970,7 @@ class VehicleBusArbiter:
                 "target_ip": lease.target_ip if lease else "",
                 "vin": lease.vin if lease else "",
                 "last_vehicle": lv,
+                "vehicle_context_generation": self._vehicle_ctx_gen,
             }
         if check_external:
             ext = self.external_bus_state()
@@ -1999,10 +2004,18 @@ class VehicleBusArbiter:
         clear_missing_telemetry: bool = False,
         clear_missing_voltage: bool | None = None,
         clear_missing_rpm: bool | None = None,
-    ) -> None:
+        expect_generation: int | None = None,
+    ) -> int | None:
+        """Records vehicle context and returns the context generation afterwards.
+
+        With ``expect_generation``, nothing is recorded and ``None`` is returned unless the context is
+        still at that generation (compare and record under one lock).
+        """
         now_mono = time.monotonic()
         now_wall = time.time()
         with self._lock:
+            if expect_generation is not None and expect_generation != self._vehicle_ctx_gen:
+                return None
             clean_vin = (vin or "").strip().upper()
             prev_vin = str(self._last_vehicle.get("vin") or "").upper()
             prev_ip = str(self._last_vehicle.get("target_ip") or "").strip()
@@ -2034,6 +2047,7 @@ class VehicleBusArbiter:
             )
             if vehicle_changed:
                 self._last_vehicle.clear()
+            identity_before = (str(self._last_vehicle.get("vin") or ""), str(self._last_vehicle.get("target_ip") or ""))
 
             def _valid_finite_num(val: float | None) -> float | None:
                 if val is None or isinstance(val, bool):
@@ -2112,6 +2126,10 @@ class VehicleBusArbiter:
                 self._last_vehicle.pop("gear_source", None)
             self._last_vehicle["updated_mono"] = now_mono
             self._last_vehicle["updated_at"] = now_wall
+            identity_after = (str(self._last_vehicle.get("vin") or ""), str(self._last_vehicle.get("target_ip") or ""))
+            if vehicle_changed or identity_after != identity_before:
+                self._vehicle_ctx_gen += 1
+            return self._vehicle_ctx_gen
 
     def get_fresh_context(
         self,
