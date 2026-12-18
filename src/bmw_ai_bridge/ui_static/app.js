@@ -1511,10 +1511,9 @@
     pollLiveOnce(state.pollingGen);
   }
 
-  function stopLivePolling() {
-    state.pollingGen = (state.pollingGen || 0) + 1;
-    state.pollingActive = false;
-    state.pollingYielded = false;
+  // Cancel the current poll generation: the timer is cleared, the in-flight request is aborted and
+  // a late response fails the generation check in pollLiveOnce.
+  function cancelLivePoll() {
     if (state.pollingTimer) {
       clearTimeout(state.pollingTimer);
       state.pollingTimer = null;
@@ -1523,23 +1522,22 @@
       try { state.pollingAbort.abort(); } catch (_) {}
       state.pollingAbort = null;
     }
+    state.pollingGen = (state.pollingGen || 0) + 1;
+  }
+
+  function stopLivePolling() {
+    cancelLivePoll();
+    state.pollingActive = false;
+    state.pollingYielded = false;
     $("#btn-gauge-start").classList.remove("hidden");
     $("#btn-gauge-stop").classList.add("hidden");
     $("#yield-banner").classList.add("hidden");
   }
 
-  // Start a new poll generation while polling stays on: the in-flight request is aborted and any
-  // late response fails the generation check. Unlike startLivePolling it does not change the view.
+  // Start a new poll generation while polling stays on. Unlike startLivePolling it does not change
+  // the view.
   function restartLivePolling() {
-    if (state.pollingTimer) {
-      clearTimeout(state.pollingTimer);
-      state.pollingTimer = null;
-    }
-    if (state.pollingAbort) {
-      try { state.pollingAbort.abort(); } catch (_) {}
-      state.pollingAbort = null;
-    }
-    state.pollingGen = (state.pollingGen || 0) + 1;
+    cancelLivePoll();
     pollLiveOnce(state.pollingGen);
   }
 

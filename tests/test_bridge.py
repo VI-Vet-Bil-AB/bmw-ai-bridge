@@ -10316,10 +10316,22 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert 'resetTelemetryBuffer("live", true);' in snapshot
     # A vehicle change during live polling starts a new poll generation, so a sample still in flight
     # for the previous vehicle is discarded instead of drawn.
-    assert snapshot.index("if (state.pollingActive) restartLivePolling();") < snapshot.index('resetTelemetryBuffer("live", true);')
+    # The restart happens only in the vehicle-change branch, so a snapshot for the same vehicle or a
+    # language switch never aborts a slow read.
+    vin_branch = snapshot[snapshot.index("vin !== state.lastLiveVin) {"):]
+    vin_branch = vin_branch[:vin_branch.index("\n    }\n")]
+    assert snapshot.count("restartLivePolling()") == 1
+    assert snapshot.count('resetTelemetryBuffer("live", true);') == 1
+    assert vin_branch.index("if (state.pollingActive) restartLivePolling();") < vin_branch.index('resetTelemetryBuffer("live", true);')
+    # Stop and restart share one cancellation: timer, abort and generation bump.
+    cancel = js_function("cancelLivePoll")
+    assert "clearTimeout(state.pollingTimer);" in cancel
+    assert "state.pollingAbort.abort()" in cancel
+    assert "state.pollingGen = (state.pollingGen || 0) + 1;" in cancel
+    assert "cancelLivePoll();" in js_function("stopLivePolling")
     restart = js_function("restartLivePolling")
-    assert "state.pollingAbort.abort()" in restart
-    assert restart.index("state.pollingGen = (state.pollingGen || 0) + 1;") < restart.index("pollLiveOnce(state.pollingGen);")
+    # The old request is cancelled before the replacement poll installs its own controller.
+    assert restart.index("cancelLivePoll();") < restart.index("pollLiveOnce(state.pollingGen);")
     assert "setMode(" not in restart and "switchTab(" not in restart  # the operator's view is kept
     # A response that arrives for an older generation is discarded before it reaches the gauges.
     poll = js_function("pollLiveOnce")
