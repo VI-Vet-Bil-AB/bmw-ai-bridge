@@ -10438,19 +10438,30 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert arb.get_unresolved_operation() is None
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
     holder[-1].mode = "unresolved"
+    calls_before12 = len(calls)
     r12 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert r12.status_code == 503, r12.text
     d12 = r12.json()
     assert d12["bus_latched_unresolved"] is True and d12["vehicle_context_changed"] is False, d12
-    assert d12["scalars"]["rpm"]["value"] == 1515.0 and set(d12["readings"]) >= {"rpm", "vehicle_speed"}, d12
+    assert d12["scalars"]["rpm"]["value"] == 1515.0, d12
+    # The failed channel keeps its diagnostic, so the operator sees why the bus latched.
+    spd12 = d12["readings"]["vehicle_speed"]
+    assert spd12["execution_state"] == "UNKNOWN" and spd12["process_left_running"] is True, spd12
+    # The UNKNOWN channel is the last job sent: no later channel is read.
+    assert [c["params"].get("sgbd") for c in calls[calls_before12:]] == ["g_motor", "g_dsc"]
     latch = arb.get_unresolved_operation()
     assert latch and latch.get("active") is True and latch["vin"] == "WBA00000000000000", latch
+    # The fake worker leaves no process behind: the latch is cleared without asking the OS.
+    import bmw_ai_bridge.arbiter as _arb_mod9
+    monkeypatch.setattr(_arb_mod9, "_has_orphaned_process_by_name", lambda _img, **_kw: False)
     assert arb.clear_unresolved_operation(operator_verified_ecu_state=True)["ok"] is True
     # If the context moved on during that read, the readings so far (including the successful RPM read)
     # belong to the old context and are not returned; the latch still names the poll's VIN hint.
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET", target_ip="169.254.3.11")
     holder[-1].mode = "clear_then_unresolved"
+    calls_before13 = len(calls)
     r13 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert [c["params"].get("sgbd") for c in calls[calls_before13:]] == ["g_motor", "g_dsc"]
     assert r13.status_code == 503, r13.text
     d13 = r13.json()
     assert d13["bus_latched_unresolved"] is True and d13["vehicle_context_changed"] is True, d13
@@ -10846,6 +10857,8 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # Auto-Follow goes through dispatchAutoFollow with the snapshot's behind flag (behaviour tested in
     # test_ui_auto_follow_and_bootstrap_behaviour).
     assert "dispatchAutoFollow(ai.last_auto_follow, behind);" in snapshot
+    # The node harness supplies its own state: the production initializer must start the watermark at -Infinity.
+    assert "    autoFollowSuppressedTs: -Infinity," in app_js
     assert "renderAutoFollow(" not in snapshot
     # The bootstrap context is captured before the request and compared after the response.
     boot = js_function("boot")
