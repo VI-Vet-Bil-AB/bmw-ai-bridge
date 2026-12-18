@@ -1302,6 +1302,15 @@ def create_ui_app(
                         cand_vin = str(chosen_v.get("vin") or "").strip().upper()
                         if cand_vin and not is_valid_vin(cand_vin):
                             cand_vin = ""
+                        # With a known vehicle, a single responder must be that vehicle: a car whose VIN
+                        # differs or cannot be read is not read, cached or recorded as the known one.
+                        if eff_vin_hint and cand_vin != eff_vin_hint:
+                            return 409, {
+                                "ok": False,
+                                "error_code": "ERR_VEHICLE_MISMATCH",
+                                "error": "Pojazd wykryty po ENET nie odpowiada VIN bieżącej sesji — podaj konkretne IP pojazdu.",
+                                "shield": check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=_arbiter_status_cached_external()),
+                            }
                         eff_enet_ip = cand_ip
                         if not eff_vin_hint and cand_vin:
                             eff_vin_hint = cand_vin

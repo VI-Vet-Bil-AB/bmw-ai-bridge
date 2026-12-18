@@ -10040,6 +10040,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
             p = dict(params or {})
             calls.append({"cmd": cmd, "params": p})
             if cmd == "enet_discover":
+                if self.mode == "second_car":
+                    return {"ok": True, "vehicles": [{"ip": "169.254.3.11", "vin": "WBA00000000000000", "protocol": "HSFZ"}]}
                 return {
                     "ok": True,
                     "vehicles": [{"ip": "169.254.3.10", "vin": "WBXHT3C30G5E48324", "protocol": "HSFZ"}],
@@ -10098,10 +10100,24 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 1
 
     # 3b. Another vehicle in the context (no target IP yet) must not reuse the cached IP of the previous
-    # car: the poll discovers again instead of reading the old target.
+    # car: the poll discovers again. When only the previous car answers, nothing is read and the new
+    # vehicle's context is kept.
     arb.record_vehicle_context(vin="WBA00000000000000", interface="ENET")
-    client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    jobs_before = sum(1 for c in calls if c["cmd"] != "enet_discover")
+    r_mis = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     assert sum(1 for c in calls if c["cmd"] == "enet_discover") == 2
+    assert r_mis.status_code == 409 and r_mis.json()["error_code"] == "ERR_VEHICLE_MISMATCH", r_mis.text
+    assert sum(1 for c in calls if c["cmd"] != "enet_discover") == jobs_before
+    assert arb.last_vehicle().get("vin") == "WBA00000000000000"
+    assert not arb.last_vehicle().get("target_ip")
+    # 3c. When the new vehicle answers at its own IP, the reads go to that IP.
+    holder[0].mode = "second_car"
+    calls_before_new = len(calls)
+    r_new = client.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
+    assert r_new.status_code == 200 and r_new.json()["ok"] is True, r_new.text
+    assert r_new.json()["enet_ip"] == "169.254.3.11"
+    new_jobs = [c for c in calls[calls_before_new:] if c["cmd"] != "enet_discover"]
+    assert new_jobs and all(c["params"].get("remote_host") == "169.254.3.11" for c in new_jobs)
 
     # 4. Clean read-only apiBreak timeout (process_left_running=False) MUST NOT latch unresolved_operation!
     holder[0].mode = "ro_clean_break"
