@@ -11057,6 +11057,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  noteLiveContext('c', 0);\n"  # a sample starts the next attempt before the retry fires
         "  r.retryQueued = [...timers.values()].filter((t) => t.ms === 2000).length;\n"  # the queued retry was cancelled
         "  reqs[2].res(snap('b', 0, 'get-b2'));\n await tick();\n"
+        "  applyStateSnapshot(state.latest);\n"  # reconfirmed same instance and generation: still unknown
         "  fire(2000);\n r.retry = [reqs.length, state.liveCtxPending, state.liveCtxInstance];\n"
         # A latch message stays while masking. An answer contradicted by another instance's event is asked again.
         "  state.liveLatch = { error: 'x' }; grid.innerHTML = 'LATCH';\n"
@@ -11146,6 +11147,7 @@ def test_ui_instance_confirmation_behaviour() -> None:
         ["a1", "first"], ["a1", "pending"], ["b0", "pending"], ["a1", "pending"],
         ["b0-next", "same"], ["b0-again", "same"],
         ["b0-again", "pending"], ["c0", "pending"], ["b0-again", "pending"],
+        ["b0-again", "pending"],  # redraw right after reconfirming b at the same generation
         ["b0-again", "pending"], ["e0", "pending"], ["f0", "pending"], ["b0-again", "pending"],
         ["f2-old", "stale"], ["f3", "same"],
         ["f3", "pending"], ["h0", "pending"], ["h0-buffered", "pending"], ["f3", "pending"], ["f3", "pending"],
