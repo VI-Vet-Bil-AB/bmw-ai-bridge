@@ -10263,3 +10263,22 @@ def test_ui_sse_disconnect_marks_safety_readouts_unknown() -> None:
     assert 'arb.external_bus_state?.state || "clear"' not in app_js
     assert 'typeof arb.esys_server_connection_open !== "boolean" ? "–"' in app_js
     assert '"unresolved_operation" in arb ? L("Brak", "None", "Ingen") : "–"' in app_js
+
+
+def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
+    """R-18: quick gauge preset names and gauge status texts exist in PL, EN and SV."""
+    from bmw_ai_bridge.ui_server import UI_GAUGE_PRESETS
+
+    for key, preset in UI_GAUGE_PRESETS.items():
+        for field in ("name_i18n", "description_i18n"):
+            texts = preset.get(field)
+            assert isinstance(texts, dict) and set(texts) == {"pl", "en", "sv"}, (key, field)
+            assert all(isinstance(t, str) and t.strip() for t in texts.values()), (key, field)
+        assert preset["name_i18n"]["pl"] == preset["name"], key
+    assert "Prędkość" not in UI_GAUGE_PRESETS["cockpit_sport_gauges"]["name_i18n"]["en"]
+    app_js = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    for pl in ('"WYSOKIE"', '"UWAGA"', '"NISKIE"'):
+        assert f"stText = {pl}" not in app_js
+    assert 'L("WYSOKIE", "HIGH", "HÖG")' in app_js and 'L("NISKIE", "LOW", "LÅG")' in app_js
+    # A gauge with no reading yet shows "–", not "OK".
+    assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in app_js

@@ -49,6 +49,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     "cockpit_sport_gauges": {
         "name": "Sport Gauges (RPM / Prędkość / Boost / Temp / IBS)",
         "description": "Pełny pakiet 5 zegarów głównych: obroty silnika, prędkość pojazdu (DSC), doładowanie (boost), temp. cieczy i oleju, napięcie KL30/IBS.",
+        "name_i18n": {
+            "pl": "Sport Gauges (RPM / Prędkość / Boost / Temp / IBS)",
+            "en": "Sport Gauges (RPM / Speed / Boost / Temp / IBS)",
+            "sv": "Sportmätare (varvtal / hastighet / laddtryck / temp / IBS)",
+        },
+        "description_i18n": {
+            "pl": "Pełny pakiet 5 zegarów głównych: obroty silnika, prędkość pojazdu (DSC), doładowanie (boost), temp. cieczy i oleju, napięcie KL30/IBS.",
+            "en": "Full set of 5 main gauges: engine RPM, vehicle speed (DSC), boost pressure, coolant and oil temperature, KL30/IBS voltage.",
+            "sv": "Fullt paket med 5 huvudmätare: motorvarvtal, hastighet (DSC), laddtryck, kylvätske- och oljetemperatur, KL30/IBS-spänning.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "vehicle_speed", "sgbd": "g_dsc", "job": "STATUS_LESEN", "args": "ARG;GESCHWINDIGKEIT_RAD", "prefer_key": "STAT_GESCHWINDIGKEIT_FZG_WERT"},
@@ -61,6 +71,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     "cockpit_zf8hp_drivetrain": {
         "name": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
         "description": "Temperatura oleju skrzyni ATF, aktualny bieg, sprzęgło hydrokinetyczne i obroty wej/wyj.",
+        "name_i18n": {
+            "pl": "ZF 8HP + Napęd (Bieg / ATF / Obroty)",
+            "en": "ZF 8HP + Drivetrain (Gear / ATF / RPM)",
+            "sv": "ZF 8HP + drivlina (växel / ATF / varvtal)",
+        },
+        "description_i18n": {
+            "pl": "Temperatura oleju skrzyni ATF, aktualny bieg, sprzęgło hydrokinetyczne i obroty wej/wyj.",
+            "en": "Gearbox ATF temperature, current gear, torque converter and input/output speed.",
+            "sv": "Växellådans ATF-temperatur, aktuell växel, momentomvandlare och in-/utgående varvtal.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "atf_c", "sgbd": "gsb231", "job": "STATUS_LESEN", "args": "ARG;GETRIEBEOELTMEPERATUR_WERT"},
@@ -71,6 +91,16 @@ UI_GAUGE_PRESETS: dict[str, dict[str, Any]] = {
     "cockpit_diesel_dpf": {
         "name": "Diesel DDE / DPF Monitor",
         "description": "Ciśnienie różnicowe DPF, temperatura spalin, stan regeneracji.",
+        "name_i18n": {
+            "pl": "Diesel DDE / DPF Monitor",
+            "en": "Diesel DDE / DPF Monitor",
+            "sv": "Diesel DDE / DPF-övervakning",
+        },
+        "description_i18n": {
+            "pl": "Ciśnienie różnicowe DPF, temperatura spalin, stan regeneracji.",
+            "en": "DPF differential pressure, exhaust gas temperature, regeneration status.",
+            "sv": "DPF-differenstryck, avgastemperatur, regenereringsstatus.",
+        },
         "items": [
             {"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"},
             {"label": "dpf_diff", "sgbd": "d70bx7a0", "job": "STATUS_DIFFERENZDRUCK_CSF", "args": ""},

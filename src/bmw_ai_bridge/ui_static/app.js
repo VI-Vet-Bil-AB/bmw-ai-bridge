@@ -1009,7 +1009,7 @@
       el.innerHTML = `
         <div class="inst-head">
           <span>${esc(L(cfg.label, cfg.labelEn, cfg.labelSv))}</span>
-          <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">OK</span>
+          <span class="mono" id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>
         </div>
         <div class="inst-reading">
           <span class="inst-num mono" id="val-${id}">0</span>
@@ -1045,10 +1045,10 @@
 
     let zone = cfg.cls;
     let stText = "OK";
-    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; stText = "WYSOKIE"; }
-    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; stText = "UWAGA"; }
-    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; stText = "NISKIE"; }
-    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; stText = "UWAGA"; }
+    if (cfg.danger != null && n >= cfg.danger) { zone = "zone-danger"; stText = L("WYSOKIE", "HIGH", "HÖG"); }
+    else if (cfg.warn != null && n >= cfg.warn) { zone = "zone-warn"; stText = L("UWAGA", "WARNING", "VARNING"); }
+    else if (cfg.dangerLow != null && n <= cfg.dangerLow) { zone = "zone-danger"; stText = L("NISKIE", "LOW", "LÅG"); }
+    else if (cfg.warnLow != null && n <= cfg.warnLow) { zone = "zone-warn"; stText = L("UWAGA", "WARNING", "VARNING"); }
 
     barEl.className = `inst-bar-fill ${zone}`;
     if (stEl) stEl.textContent = stText;
@@ -1214,13 +1214,22 @@
       Object.entries(mapObj || {}).forEach(([k, v]) => {
         const opt = document.createElement("option");
         opt.value = k;
-        opt.textContent = v.name || `${k} (${(v.description || "").slice(0, 52)})`;
+        opt.dataset.group = key;
+        opt.textContent = presetOptionLabel(k, v);
         og.appendChild(opt);
       });
       sel.appendChild(og);
     };
+    state.presetData = data;
     addGroup("gauge", data.gauge_presets);
     addGroup("bridge", data.bridge_presets);
+  }
+
+  function presetOptionLabel(k, v) {
+    const name = v.name_i18n?.[state.lang] || v.name;
+    if (name) return name;
+    const desc = v.description_i18n?.[state.lang] || v.description || "";
+    return `${k} (${desc.slice(0, 52)})`;
   }
 
   function presetGroupLabel(key) {
@@ -2220,6 +2229,11 @@
     $$("[data-l3-pl]").forEach((el) => { el.textContent = el.dataset[`l3${eff === "sv" ? "Sv" : eff === "en" ? "En" : "Pl"}`]; });
     // Relabel preset groups in place; the selected preset is kept.
     $$("#gauge-preset optgroup[data-group]").forEach((og) => { og.label = presetGroupLabel(og.dataset.group); });
+    const presetMaps = { gauge: state.presetData?.gauge_presets, bridge: state.presetData?.bridge_presets };
+    $$("#gauge-preset option[data-group]").forEach((opt) => {
+      const v = presetMaps[opt.dataset.group]?.[opt.value];
+      if (v) opt.textContent = presetOptionLabel(opt.value, v);
+    });
     drawAllCharts();
     if (state.esysData) {
       const d = state.esysData;
