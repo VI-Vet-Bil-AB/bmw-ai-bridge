@@ -1419,9 +1419,9 @@ def create_ui_app(
                                     "bus_latched_unresolved": True,
                                     "error": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
                                     "error_i18n": {
-                                        "pl": "Zadanie EDIABAS zwróciło stan UNKNOWN; magistrala bezpiecznie zablokowana.",
-                                        "en": "EDIABAS job returned UNKNOWN/process_left_running; bus latched safely.",
-                                        "sv": "EDIABAS-jobbet gav UNKNOWN; bussen är spärrad för säkerhets skull.",
+                                        "pl": "Nie potwierdzono zakończenia zadania EDIABAS; proces może nadal działać. Magistrala zablokowana dla bezpieczeństwa.",
+                                        "en": "EDIABAS job completion is unconfirmed; the process may still be running. Bus latched safely.",
+                                        "sv": "EDIABAS-jobbet bekräftades inte som avslutat; processen kan fortfarande köra. Bussen är spärrad för säkerhets skull.",
                                     },
                                     "readings": readings,
                                     "scalars": scalars,

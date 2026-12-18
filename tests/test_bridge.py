@@ -6510,6 +6510,9 @@ def test_wave14_zero_write_ui_cockpit_and_ai_shield(cfg, tmp_path, monkeypatch):
             "items": [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]
         })
         assert r_unres.status_code == 503 and r_unres.json().get("bus_latched_unresolved") is True
+        # The latch notice is localized: liveErrorHtml needs nonblank PL, EN and SV text to relabel it.
+        unres_i18n = r_unres.json().get("error_i18n") or {}
+        assert all(isinstance(unres_i18n.get(k), str) and unres_i18n[k].strip() for k in ("pl", "en", "sv")), unres_i18n
         assert (orch.arbiter.status().get("unresolved_operation") or {}).get("active") is True
 
         # Subsequent sample MUST yield with 409 UNRESOLVED_LATCH!
@@ -10571,7 +10574,9 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     assert '$("#top-iface").textContent = behind ? na :' in snapshot
     banner = snapshot[snapshot.index("// AI-Priority Yield banner"):]
     # The behind block heads one else-if chain: a behind snapshot can neither pause nor resume.
-    assert "if (behind) {\n      // unchanged\n    } else if (state.pollingActive && !shield.live_polling_allowed) {\n      showPollingPause(shield);\n    } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {" in banner
+    chain = re.sub(r"//[^\n]*", "", banner)
+    chain = re.sub(r"\s+", " ", chain)
+    assert "if (behind) { } else if (state.pollingActive && !shield.live_polling_allowed) { showPollingPause(shield); } else if (state.pollingActive && shield.live_polling_allowed && state.pollingYielded) {" in chain
     # A visible pause reason is relabelled on a language switch, independent of the cached snapshot.
     assert "state.pauseReason = shieldOrText;" in js_function("showPollingPause")
     assert 'if (state.pollingYielded && !$("#yield-banner").classList.contains("hidden")) showPollingPause(state.pauseReason);' in js_function("applyUiLang")
@@ -10651,10 +10656,7 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     unknown_branch = poll[poll.index('if (respCtx === "unknown"'):poll.index('if (respCtx === "new")')]
     assert "showLiveLatch(data);" in unknown_branch
     # The latch notice is localized by the server, so liveErrorHtml relabels it on a language switch.
-    server_src = (Path(__file__).resolve().parent.parent / "src" / "bmw_ai_bridge" / "ui_server.py").read_text(encoding="utf-8")
-    latch_resp = server_src[server_src.index('"bus_latched_unresolved": True,'):]
-    latch_resp = latch_resp[:latch_resp.index('"readings": readings,')]
-    assert '"error_i18n": {' in latch_resp and '"sv": "EDIABAS-jobbet gav UNKNOWN' in latch_resp and '"pl": "Zadanie EDIABAS' in latch_resp
+    # (The 503 payload's PL/EN/SV text is checked in test_wave14_zero_write_ui_cockpit_and_ai_shield.)
     # A response from another instance cannot switch instances if a switch happened while it was in flight.
     late = "&& dispatchInstance !== state.liveCtxInstance) return;"
     assert late in poll and poll.index(late) < poll.index(resp_ctx)
