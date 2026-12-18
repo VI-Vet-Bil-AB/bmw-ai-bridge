@@ -524,9 +524,11 @@
     autoFollowFor(ctxChange, ai.last_auto_follow);
 
     // Piggyback readings into instruments when idle (also clear stale readings when absent, #56).
-    // After a bus latch the last stored readings predate it: the gauges stay "–" until polling restarts.
+    // During a bus latch (seen by this tab or reported by the server) the stored readings predate it:
+    // the gauges stay "–".
     if (!state.demoTimer && !state.pollingActive) {
-      const idle = state.liveLatch ? {} : vctx;
+      const latched = Boolean(state.liveLatch) || shState === "UNRESOLVED_LATCH" || Boolean(arb.unresolved_operation?.active);
+      const idle = latched ? {} : vctx;
       updateInstrument("inst-volt", idle.voltage_v ?? null, 10, 15.5, 2);
       updateInstrument("inst-rpm", idle.rpm ?? null, 0, 7500, 0);
       updateInstrument("inst-speed", idle.vehicle_speed_kmh ?? null, 0, 280, 0);

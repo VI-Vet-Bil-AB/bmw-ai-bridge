@@ -10788,8 +10788,12 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     snapshot = js_function("applyStateSnapshot")
     assert 'resetTelemetryBuffer("live", true);' in snapshot
     # Idle gauges never show readings stored before a bus latch.
-    assert "const idle = state.liveLatch ? {} : vctx;" in snapshot
-    assert 'updateInstrument("inst-volt", idle.voltage_v ?? null' in snapshot
+    latched = 'const latched = Boolean(state.liveLatch) || shState === "UNRESOLVED_LATCH" || Boolean(arb.unresolved_operation?.active);'
+    assert latched in snapshot and "const idle = latched ? {} : vctx;" in snapshot
+    idle_block = snapshot[snapshot.index(latched):snapshot.index("renderSafetyView(")]
+    for gauge, field in (("inst-volt", "voltage_v"), ("inst-rpm", "rpm"), ("inst-speed", "vehicle_speed_kmh")):
+        assert f'updateInstrument("{gauge}", idle.{field} ?? null' in idle_block
+    assert "vctx." not in idle_block
     # Live telemetry belongs to one vehicle context (server instance + arbiter context generation). A
     # newer context clears the previous samples without cancelling the poll that discovered the vehicle;
     # a change of the displayed VIN (also the AI-state fallback) additionally starts a new poll
@@ -11171,13 +11175,17 @@ def test_ui_instance_confirmation_behaviour() -> None:
         "  r.bootLatch = [latches.slice(nL2), state.liveCtxInstance, state.liveCtxPending, reqs.length - nR];\n"
         # The same orderings without a latch: the sample is dropped, nothing is drawn or latched.
         "  reqs[reqs.length - 1].res(snap('x', 0, 'get-x'));\n await tick();\n onSseState(snap('x', 0, 'x0-fresh'));\n"
-        "  const nL3 = latches.length; const nR3 = reqs.length; const nRs = resets.length;\n"
-        "  const pst2 = pollLiveOnce(1); await tick();\n onSseState(snap('x', 1, 'x1'));\n"
-        "  samples[samples.length - 1]({ ok: true, ui_instance: 'x', vehicle_context_generation: 0, tag: 'x-stale-ok' });\n await pst2;\n"
+        "  const nL3 = latches.length; const nR3 = reqs.length; const nS3 = samples.length;\n"
+        "  const pst2 = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS3 + 1) throw new Error('The stale poll was not dispatched');\n"
+        "  onSseState(snap('x', 1, 'x1'));\n const nRs = resets.length;\n"
+        "  samples[nS3]({ ok: true, ui_instance: 'x', vehicle_context_generation: 0, tag: 'x-stale-ok' });\n await pst2;\n"
         "  r.staleOk = [drawn.includes('x-stale-ok'), latches.length - nL3, state.liveCtxGen, resets.length - nRs];\n"
         "  state.liveCtxGen = null; state.liveCtxInstance = ''; state.liveCtxEpoch += 1;\n"
-        "  const pboot2 = pollLiveOnce(1); await tick();\n onSseState(snap('z', 0, 'z0'));\n"
-        "  samples[samples.length - 1]({ ok: true, ui_instance: 'w', vehicle_context_generation: 0, tag: 'w-ok' });\n await pboot2;\n"
+        "  const nS4 = samples.length; const pboot2 = pollLiveOnce(1); await tick();\n"
+        "  if (samples.length !== nS4 + 1) throw new Error('The bootstrap poll was not dispatched');\n"
+        "  onSseState(snap('z', 0, 'z0'));\n"
+        "  samples[nS4]({ ok: true, ui_instance: 'w', vehicle_context_generation: 0, tag: 'w-ok' });\n await pboot2;\n"
         "  r.bootOk = [drawn.includes('w-ok'), latches.length - nL3, state.liveCtxInstance, state.liveCtxPending, reqs.length - nR3];\n"
         "  r.shown = shown;\n console.log(JSON.stringify(r));\n"
         "})();\n"
