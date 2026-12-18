@@ -10375,8 +10375,8 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     assert r9.json()["vehicle_context_generation"] == gen_end
     inst = r9.json()["ui_instance"]
     assert isinstance(inst, str) and inst
-    # The response carries the generation the final record returned, not a later status read: a clear
-    # right after the record moves the arbiter on, and the sample keeps the recorded (now older) value.
+    # A clear right after the record moves the arbiter on before the response is built: the sample
+    # belongs to the previous context, so it is answered as a vehicle change without readings.
     captured: dict[str, int] = {}
 
     def _record_then_clear(**kw):
@@ -10389,8 +10389,9 @@ def test_ui_live_road_test_enet_autodiscovery_speed_boost_and_ro_timeout(cfg, tm
     monkeypatch.setattr(arb, "record_vehicle_context", _record_then_clear)
     r10 = client4.post("/api/live/sample", json={"preset": "cockpit_sport_gauges"})
     monkeypatch.setattr(arb, "record_vehicle_context", real_record)
-    assert r10.status_code == 200, r10.text
-    assert r10.json()["vehicle_context_generation"] == captured["gen"]
+    assert r10.status_code == 409, r10.text
+    assert r10.json()["error_code"] == "ERR_VEHICLE_MISMATCH"
+    assert not {"scalars", "readings"} & set(r10.json())
     assert arb.status()["vehicle_context_generation"] > captured["gen"]
     # The state snapshot carries the same instance and generation; another app instance has its own id.
     st4 = client4.get("/api/state").json()
@@ -10783,6 +10784,15 @@ def test_ui_gauge_presets_and_status_texts_are_trilingual() -> None:
     # A gauge with no reading yet shows "–", not "OK" or 0.
     assert 'id="status-${id}" style="font-size:11.5px;color:var(--fg-muted);">–</span>' in init
     assert '<span class="inst-num mono" id="val-${id}">–</span>' in init
+    # A behind snapshot never dispatches Auto-Follow: its result may belong to the previous vehicle.
+    assert 'if (!behind && $("#chk-autofollow").checked && ai.last_auto_follow) {' in snapshot
+    # The bootstrap snapshot is skipped when a live sample adopted another server instance while it
+    # was in flight, so it cannot retire the running instance.
+    boot = js_function("boot")
+    assert boot.index("const ctxAtDispatch = `${state.liveCtxInstance}:${state.liveCtxGen}`;") < boot.index('const initial = await fetchJson("/api/state");')
+    assert "const superseded = ctxMoved && initial?.ui_instance !== state.liveCtxInstance;" in boot
+    assert "if (!superseded) applyStateSnapshot(initial);" in boot
+    assert boot.count("applyStateSnapshot(") == 1
 
 def test_ui_live_context_tracker_behaviour() -> None:
     """noteLiveContext in app.js, run in node: generations, replays, restarts and retired instances."""

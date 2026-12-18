@@ -1490,6 +1490,10 @@ def create_ui_app(
                     if recorded_gen is None:
                         return 409, _vehicle_changed_payload()
                     expect_gen = recorded_gen
+                # Checked once more before answering: a context that moved on after the record makes this
+                # sample belong to a previous context, so it is not returned as current.
+                if eff_arbiter.vehicle_context_generation() != expect_gen:
+                    return 409, _vehicle_changed_payload()
                 return 200, {
                     "ok": not all_failed,
                     # The context generation this sample belongs to; the cockpit drops a sample older than

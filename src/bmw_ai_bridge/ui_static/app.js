@@ -454,8 +454,8 @@
     // MCP Stream
     renderStream(st.recent_events || []);
 
-    // Auto-Follow Inspector
-    if ($("#chk-autofollow").checked && ai.last_auto_follow) {
+    // Auto-Follow Inspector (not from a behind snapshot: its result may belong to the previous vehicle)
+    if (!behind && $("#chk-autofollow").checked && ai.last_auto_follow) {
       const afKey = `${ai.last_auto_follow.ts}:${ai.last_auto_follow.type}:${ai.last_auto_follow.doc_id || ai.last_auto_follow.stream_id || ai.last_auto_follow.query || ai.last_auto_follow.fault_hex || ""}`;
       if (afKey !== state.lastAutoFollowKey) {
         state.lastAutoFollowKey = afKey;
@@ -2479,9 +2479,16 @@
     applyUiLang(savedLang);
     // Load presets asynchronously without blocking initial /api/state or SSE connection (#343)
     loadTelemetryPresets().catch(() => {});
+    // A live sample that arrives first may already have adopted a server instance (for example one that
+    // restarted meanwhile). The delayed bootstrap snapshot then does not switch back to, or retire, it:
+    // the stream brings the current snapshot.
+    const ctxAtDispatch = `${state.liveCtxInstance}:${state.liveCtxGen}`;
     const initial = await fetchJson("/api/state");
+    const ctxMoved = `${state.liveCtxInstance}:${state.liveCtxGen}` !== ctxAtDispatch;
+    const superseded = ctxMoved && initial?.ui_instance !== state.liveCtxInstance;
     if (initial && initial.ok) {
-      applyStateSnapshot(initial);
+      // A superseded snapshot is skipped; the shield stays unknown until the stream delivers one.
+      if (!superseded) applyStateSnapshot(initial);
     } else {
       const sp = $("#shield-pill");
       if (sp) {
