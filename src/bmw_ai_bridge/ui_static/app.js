@@ -1252,11 +1252,12 @@
   }
 
   function resetTelemetryBuffer(newMode, force = false) {
+    // Every start of a source (demo, live, another vehicle) clears the gauges and their cached
+    // readings, so nothing from before is shown or replayed as current until a new sample arrives.
+    Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
     if (force || (state.telemetryMode && state.telemetryMode !== newMode)) {
       state.samples = [];
       resetPeaks();
-      // A new source (demo, live, another vehicle) never inherits the previous readings.
-      Object.keys(INSTRUMENTS).forEach((id) => updateInstrument(id, null, 0, 1));
       $("#gauge-sample-meta").textContent = L("0 próbek", "0 samples", "0 avläsningar");
       drawAllCharts();
     }
