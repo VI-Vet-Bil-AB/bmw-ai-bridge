@@ -25,7 +25,7 @@ Anslut **Claude Desktop, Cursor, Codex, Antigravity** eller valfri **Model Conte
 
 > [!NOTE]
 > **Om det här repot:**
-> Det här är Vi Vet Bil AB:s förvaltade kopia av [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge). Den används för intern diagnos och kodning i verkstaden med upphovspersonens skriftliga tillstånd. Upphovsperson och licensgivare är oförändrade (se [Licens](#licens)). Ändringar som gjorts här är bland annat svenskt gränssnitt och README, färgteman i cockpiten, att saknade värden aldrig visas som säkra, ett CI-jobb för säkerhetsinvarianterna och instruktioner för bidragsgivare och AI-agenter. Planerat arbete finns i [`ROADMAP.md`](ROADMAP.md).
+> Det här är Vi Vet Bil AB:s förvaltade kopia av [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge). Den används för intern diagnos och kodning i verkstaden med upphovspersonens skriftliga tillstånd. Upphovsperson och licensgivare är oförändrade (se [Licens](#licens)). Ändringar som gjorts här är bland annat svenskt gränssnitt och README, färgteman i cockpiten, att saknade säkerhetsvärden visas som `–` i stället för ett värde som ser säkert ut, ett CI-jobb för säkerhetsinvarianterna och instruktioner för bidragsgivare och AI-agenter. Planerat arbete finns i [`ROADMAP.md`](ROADMAP.md).
 
 > [!IMPORTANT]
 > **Fristående BMW-verkstäder och kommersiell användning:**
@@ -155,7 +155,7 @@ Eftersom `setup.ps1` kompilerar båda workerna lokalt mot dina installerade bibl
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(utöver verifierade `4.62.11`)*
 - **Äldre versioner** (t.ex. 32-bitars ISTA < 4.32, eller äldre E-Sys 3.27–3.40 / 22.x som saknar nyare PSdZ API-klasser som `SecureDiagnostics` / `SecureCoding` / `SFA`) kan misslyckas vid `javac`-kompileringen eller vid körning av `TestAutomation.exe`.
 
-Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** med felloggen från `.\setup.ps1` / `doctor` och metadatadumpen i klartext från mallen (`compat_report.txt`, endast klassnamn och metodsignaturer). **Ladda inte upp några BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer**: loggar i klartext och `javap`-signaturer räcker för att lägga till kompatibilitet.
+Kör du en annan version och får fel? **[Öppna ett Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** med felet från `.\setup.ps1` eller `doctor`. Den valfria `compat_report.txt` från mallen innehåller versioner av OS, PowerShell och Java, klassnamn i PSdZ, filnamn för EDIABAS och databaser samt namn på avsnitt i konfigurationen. Gå igenom den och ta bort personuppgifter innan du publicerar. **Ladda inte upp BMW-proprietära `.jar`-, `.dll`-, `.exe`- eller `.sqlite`-filer.**
 
 ---
 
@@ -229,9 +229,9 @@ Skärmbilderna visar cockpiten utan ansluten bil, så livevärden visas som `–
 - **E-Sys offline:** SVT-träd, 23 sökbara Cheat Sheets i XML, OpenCAFDMap-bläddrare, visning av Golden Backups och FSC/SFA-ordlistor.
 - **Säkerhet:** Live-övervakning av låset i `VehicleBusArbiter`, gränsvärden i `SafetyGate` och granskningslogg för säkerhet.
 - **Utseende:** Standardutseendet Workbench plus 8 färgteman (VVB Workshop, Neutral, Daylight, Graphite, Pit wall, High contrast, Nordic steel, Night shift). Valet sparas bara i webbläsaren. Ett tema kan inte ändra säkerhetsfärgerna.
-- **Okänt är aldrig säkert:** Ett värde som cockpiten saknar visas som `–`, aldrig som `0`, grönt eller "ledig". Okänt bussläge visas som en varning.
+- **Saknade säkerhetsvärden:** Saknad spänning, varvtal och hastighet i en mottagen ögonblicksbild visas som `–`, aldrig som `0` eller grönt. Okänt bussläge visas som en varning. Om dataströmmen bryts kan värdena på skärmen vara inaktuella tills den ansluter igen.
 
-En omgörning av cockpiten, vy för vy, pågår ([`ROADMAP.md`](ROADMAP.md), R-9). Förslagen är mockups och är inte byggda än: se [`docs/design/`](docs/design/README.md#mockups).
+Omgörningen av cockpiten, vy för vy ([`ROADMAP.md`](ROADMAP.md), R-9), väntar på val av grundtema och layout. Se [mockupförslagen](docs/design/README.md#mockups); de är inte byggda än.
 
 ---
 

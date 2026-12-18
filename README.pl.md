@@ -25,7 +25,7 @@ Podłącz **Claude Desktop, Cursor, Codex, Antigravity** lub dowolnego klienta *
 
 > [!NOTE]
 > **O tym repozytorium:**
-> To jest utrzymywana kopia [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge) należąca do Vi Vet Bil AB, używana do wewnętrznej diagnostyki i kodowania w warsztacie na podstawie pisemnej zgody autora. Autor i licencjodawca pozostają bez zmian (zob. [Licencja](#licencja)). Zmiany wprowadzone tutaj to m.in. szwedzki interfejs i README, motywy kolorystyczne kokpitu, brakujące wartości nigdy nie pokazywane jako bezpieczne, zadanie CI dla niezmienników bezpieczeństwa oraz instrukcje dla kontrybutorów i agentów AI. Planowane prace są w [`ROADMAP.md`](ROADMAP.md).
+> To jest utrzymywana kopia [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge) należąca do Vi Vet Bil AB, używana do wewnętrznej diagnostyki i kodowania w warsztacie na podstawie pisemnej zgody autora. Autor i licencjodawca pozostają bez zmian (zob. [Licencja](#licencja)). Zmiany wprowadzone tutaj to m.in. szwedzki interfejs i README, motywy kolorystyczne kokpitu, brakujące odczyty bezpieczeństwa pokazywane jako `–` zamiast wartości wyglądającej na bezpieczną, zadanie CI dla niezmienników bezpieczeństwa oraz instrukcje dla kontrybutorów i agentów AI. Planowane prace są w [`ROADMAP.md`](ROADMAP.md).
 
 > [!IMPORTANT]
 > **Niezależne warsztaty BMW i użytek komercyjny:**
@@ -155,7 +155,7 @@ Ponieważ `setup.ps1` kompiluje oba workery lokalnie przeciwko plikom zainstalow
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(oprócz zweryfikowanej `4.62.11`)*
 - **Starsze wersje** (np. 32-bitowa ISTA < 4.32 albo starszy E-Sys 3.27–3.40 / 22.x bez nowszych klas PSdZ API jak `SecureDiagnostics` / `SecureCoding` / `SFA`) mogą nie przejść kompilacji `javac` lub różnić się w `TestAutomation.exe`.
 
-Masz inną wersję i trafiłeś na błąd? **[Otwórz zgłoszenie Version Support](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** i wklej log błędu z `.\setup.ps1` / `doctor` oraz tekstowy raport metadanych z szablonu (`compat_report.txt` — same nazwy klas i sygnatury metod). **Nie wrzucaj żadnych własnościowych plików BMW (`.jar`, `.dll`, `.exe`, `.sqlite`)** — czyste logi i sygnatury z `javap` w zupełności wystarczą, żeby dopisać wsparcie dla Twojej wersji.
+Masz inną wersję i trafiłeś na błąd? **[Otwórz zgłoszenie Version Support](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** z błędem z `.\setup.ps1` lub `doctor`. Opcjonalny `compat_report.txt` z szablonu zawiera wersje systemu, PowerShell i Javy, nazwy klas PSdZ, nazwy plików EDIABAS i baz danych oraz nazwy sekcji konfiguracji. Przejrzyj go i usuń dane osobowe przed publikacją. **Nie wrzucaj własnościowych plików BMW (`.jar`, `.dll`, `.exe`, `.sqlite`).**
 
 ---
 
@@ -227,9 +227,9 @@ Zrzuty ekranu pokazują kokpit bez podłączonego auta, więc wartości na żywo
 - **E-Sys Offline:** Drzewo SVT, 23 pliki Cheat Sheets XML, przeglądarka OpenCAFDMap, Golden Backupy i słowniki FSC/SFA.
 - **Bezpieczeństwo:** Stan blokady `VehicleBusArbiter`, progi `SafetyGate` i dziennik audytu.
 - **Wygląd:** Domyślny wygląd Workbench oraz 8 motywów kolorystycznych (VVB Workshop, Neutral, Daylight, Graphite, Pit wall, High contrast, Nordic steel, Night shift). Wybór jest zapisywany tylko w przeglądarce. Motyw nie może zmienić kolorów bezpieczeństwa.
-- **Nieznane nigdy nie jest bezpieczne:** Wartość, której kokpit nie ma, jest pokazywana jako `–`, nigdy jako `0`, na zielono ani jako „wolna”. Nieznany stan magistrali jest pokazywany jako ostrzeżenie.
+- **Brakujące odczyty bezpieczeństwa:** Brakujące napięcie, obroty i prędkość w otrzymanej migawce są pokazywane jako `–`, nigdy jako `0` ani na zielono. Nieznany stan magistrali jest pokazywany jako ostrzeżenie. Jeśli strumień zdarzeń się rozłączy, wartości na ekranie mogą być nieaktualne do czasu ponownego połączenia.
 
-Trwa przeprojektowanie kokpitu, widok po widoku ([`ROADMAP.md`](ROADMAP.md), R-9). Propozycje to makiety, jeszcze niezbudowane: zob. [`docs/design/`](docs/design/README.md#mockups).
+Przeprojektowanie kokpitu widok po widoku ([`ROADMAP.md`](ROADMAP.md), R-9) czeka na wybór motywu bazowego i układu. Zob. [proponowane makiety](docs/design/README.md#mockups); nie są jeszcze zbudowane.
 
 ---
 

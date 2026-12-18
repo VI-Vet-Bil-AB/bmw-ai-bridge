@@ -25,7 +25,7 @@ Connect **Claude Desktop, Cursor, Codex, Antigravity**, or any **Model Context P
 
 > [!NOTE]
 > **About this repository:**
-> This is Vi Vet Bil AB's maintained copy of [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge), used for internal workshop diagnostics and coding under the author's written permission. The author and licensor is unchanged (see [License](#license)). Changes made here include the Swedish UI and README, colour themes in the cockpit, missing values that are never shown as safe, a CI job for the safety invariants, and contributor and agent instructions. Planned work is in [`ROADMAP.md`](ROADMAP.md).
+> This is Vi Vet Bil AB's maintained copy of [`PolcioHubi/bmw-ai-bridge`](https://github.com/PolcioHubi/bmw-ai-bridge), used for internal workshop diagnostics and coding under the author's written permission. The author and licensor is unchanged (see [License](#license)). Changes made here include the Swedish UI and README, colour themes in the cockpit, missing safety readings shown as `–` instead of a safe-looking value, a CI job for the safety invariants, and contributor and agent instructions. Planned work is in [`ROADMAP.md`](ROADMAP.md).
 
 > [!IMPORTANT]
 > **Independent BMW Workshops & Commercial Use:**
@@ -155,7 +155,7 @@ Because `setup.ps1` compiles both workers locally against your installed librari
   - **ISTA+ Standalone:** `4.61.40`, `4.61.30`, `4.61.20`, `4.61.12`, `4.60.40`, `4.60.30`, `4.60.20`, `4.60.13`, `4.59.12`, `4.58.41`, `4.58.32`, `4.57.30`, `4.39.20` *(in addition to verified `4.62.11`)*
 - **Older versions** (e.g. 32-bit ISTA < 4.32, or legacy E-Sys 3.27–3.40 / 22.x missing newer PSdZ API classes like `SecureDiagnostics` / `SecureCoding` / `SFA`) may fail during `javac` compilation or `TestAutomation.exe` runs.
 
-Running another version and hit an error? **[Open a Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** with your `.\setup.ps1` / `doctor` error log and the plain-text metadata dump from the template (`compat_report.txt` — class names & method signatures only). **Please do not upload any proprietary BMW `.jar`, `.dll`, `.exe`, or `.sqlite` files** — plain-text logs and `javap` signatures are all that's needed to add compatibility.
+Running another version and hit an error? **[Open a Version Support Issue](https://github.com/VI-Vet-Bil-AB/bmw-ai-bridge/issues/new?template=version_support.md)** with the relevant `.\setup.ps1` or `doctor` error. The optional `compat_report.txt` from the template includes OS, PowerShell and Java versions, PSdZ class names, EDIABAS and database file names, and configuration section names. Review it and remove personal information before posting. **Do not upload proprietary BMW `.jar`, `.dll`, `.exe` or `.sqlite` files.**
 
 ---
 
@@ -227,9 +227,9 @@ The screenshots show the cockpit without a car connected, so live values show `�
 - **E-Sys Offline:** SVT tree viewer, 23 searchable XML Cheat Sheets, OpenCAFDMap browser, Golden Backup viewer, and FSC/SFA dictionaries.
 - **Safety:** Live `VehicleBusArbiter` lock monitor, `SafetyGate` limits, and security audit log.
 - **Appearance:** The default Workbench look plus 8 colour themes (VVB Workshop, Neutral, Daylight, Graphite, Pit wall, High contrast, Nordic steel, Night shift). The choice is stored in the browser only. Themes cannot change the safety colours.
-- **Unknown is never safe:** A value the cockpit does not have is shown as `–`, never as `0`, green or "free". An unknown bus state is shown as a warning.
+- **Missing safety readings:** Missing voltage, RPM and speed readings in a received snapshot show `–`, never `0` or green. An unknown bus state is shown as a warning. If the event stream disconnects, the values on screen can be stale until it reconnects.
 
-A view-by-view redesign is in progress ([`ROADMAP.md`](ROADMAP.md), R-9). The proposals are mockups, not built yet: see [`docs/design/`](docs/design/README.md#mockups).
+The view-by-view redesign ([`ROADMAP.md`](ROADMAP.md), R-9) is waiting on a choice of base theme and layout. See the [proposed mockups](docs/design/README.md#mockups); they are not built yet.
 
 ---
 
