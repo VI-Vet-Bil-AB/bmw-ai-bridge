@@ -48,4 +48,3 @@ A bot review never counts as the required approval. Only the code owner approves
 
 - Implementation review of bulk data under `data/opencafdmap/` and screenshots under `docs/screenshots/`. The blocking data and licence checks still apply to them: inspect new images for VINs, plates and customer data.
 - Suggestions to upgrade .NET Framework 4.8.1 or Java 11 in the workers.
-- Failures in the advisory `test` CI matrix that also fail on `main`.
