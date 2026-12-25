@@ -2,6 +2,8 @@
 # CodeRabbit configuration for bmw-ai-bridge.
 # Settings in this file take precedence over the CodeRabbit web UI for this repository.
 language: en-US
+# Keep this repository file, but take keys it does not set from the organization central configuration.
+inheritance: true
 tone_instructions: >-
   Direct, factual and concise. No praise, no emojis, no filler. Prioritize vehicle
   safety, fail-closed behavior and data leakage over style.
