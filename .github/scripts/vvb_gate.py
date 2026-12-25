@@ -102,11 +102,12 @@ def partial_pem(s):
 
 def drop_key_files(diff, files):
     """Ta bort diff-avsnitt för nyckelfiler (ista_keys.txt) innan texten lämnar GitHub."""
-    names = [f["filename"] for f in files if KEYFILE.search(f["filename"])]
+    names = [n for f in files for n in (f["filename"], f.get("previous_filename") or "") if n and KEYFILE.search(n)]
     if not names:
         return diff, False
-    parts = re.split(r"\n(?=diff --git )", diff)
-    if len(parts) == 1:
+    if "diff --git " in diff:
+        parts = re.split(r"\n(?=diff --git )", diff)
+    else:
         parts = re.split(r"\n(?=--- )", diff)
     kept = [p for p in parts if not any(n in p.split("\n", 1)[0] for n in names)]
     if len(kept) != len(parts):
@@ -157,10 +158,16 @@ def collect():
     latest, notes = {}, []
     reviews = pages(f"/repos/{REPO}/pulls/{PR}/reviews")
     comments = pages(f"/repos/{REPO}/issues/{PR}/comments")
-    for x in reviews + comments:  # granskarnas fynd utanför inline-trådar, bara som data till modellen
+    for x in reviews:  # granskarnas fynd utanför inline-trådar, bara som data till modellen
+        b = (x.get("body") or "").strip()
+        state = x.get("state") or ""
+        if b and state != "DISMISSED" and REVIEWERS.match(login(x)) and MARK not in b:
+            notes.append((x.get("submitted_at") or "", f"- [{login(x)} {state}] {re.sub(r'<!--.*?-->', '', b, flags=re.S)}"))
+    for x in comments:
         b = (x.get("body") or "").strip()
         if b and REVIEWERS.match(login(x)) and MARK not in b:
-            notes.append(f"- [{login(x)}] {re.sub(r'<!--.*?-->', '', b, flags=re.S)}")
+            notes.append((x.get("updated_at") or x.get("created_at") or "", f"- [{login(x)}] {re.sub(r'<!--.*?-->', '', b, flags=re.S)}"))
+    notes.sort(key=lambda n: n[0], reverse=True)  # nyast först, äldre kommentarer ska inte tränga ut senaste review
     for r in reviews:
         if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             who = (r.get("user") or {}).get("login") or f"okänd användare (review {r.get('id')})"
@@ -175,14 +182,15 @@ def collect():
         truncated = True
     diff, dropped = drop_key_files(diff, files)
     truncated = truncated or dropped
-    if partial_pem(diff) or any(partial_pem(n) for n in notes):
+    if partial_pem(diff) or any(partial_pem(n[1]) for n in notes):
         truncated = True
     diff = minimize(diff)  # maska hela diffen innan ev. avklippning, annars kan en hemlighet bli halv
     if len(diff) > MAX_DIFF:
         diff, truncated = diff[:MAX_DIFF], True
     return dict(pr=p, sha=sha, failed=failed, pending=pending, threads=th, changes=changes, files=files,
-                diff=diff, truncated=truncated, nchecks=len(runs) + st_n, notes=notes[-25:], comments=comments,
-                sensitive=sorted({f["filename"] for f in files if SENSITIVE.search(f["filename"])}))
+                diff=diff, truncated=truncated, nchecks=len(runs) + st_n, notes=notes[:25], comments=comments,
+                sensitive=sorted({n for f in files for n in (f["filename"], f.get("previous_filename") or "")
+                                  if n and SENSITIVE.search(n)}))
 
 
 def ceiling(c):
@@ -263,7 +271,7 @@ def ask(c):
                       key=lambda t: bool(t.get("isOutdated")))
     th = "\n".join(f"- [{minimize(login(first(t)))}] {minimize(t.get('path') or '')}: {minimize(first(t).get('body'))[:600]}"
                    for t in eligible[:30])
-    notes = minimize("\n".join(n[:1500] for n in (minimize(x) for x in c["notes"][-25:])))[:20000]
+    notes = minimize("\n".join(minimize(n[1])[:1500] for n in c["notes"][:25]))[:20000]
     diff = minimize(c["diff"])  # även koden: testdata och fixtures kan innehålla kunduppgifter
     user = (f"<pr_data>\nRepo: {REPO}\nPR #{PR}: {minimize(p['title'])}\nFörfattare: {minimize(p['user']['login'])}\nHead: {c['sha']}\n"
             f"Filer ({len(c['files'])}): " + ", ".join(minimize(f["filename"]) for f in c["files"][:80]) +
@@ -313,9 +321,10 @@ def main():
     # kan ha ändrats under modellanropet utan att head-SHA byter.
     c2 = collect()
     now = get_pr()
-    moved = (c2["sha"] != c["sha"] or now["head"]["sha"] != c2["sha"]
-             or (c2["pr"].get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha"))
-    cap2, hard2 = ceiling(c2)
+    moved = (c2["sha"] != c["sha"] or now["head"]["sha"] != c["sha"]
+             or (now.get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha")
+             or bool(now.get("draft")) != bool(c["pr"].get("draft")) or now.get("state") != c["pr"].get("state"))
+    cap2, hard2 = ceiling(dict(c2, pr=now))
     reasons = []
     if moved:
         reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
@@ -343,7 +352,7 @@ def main():
     codex_status, codex_failed = "nej", False
     if codex and not DRY:
         tag = f"<!-- vvb-gate-codex:{c['sha']} -->"
-        if moved:
+        if moved or now["head"]["sha"] != c["sha"]:
             codex_status = "inte anropad (head flyttad)"
         else:
             # Lita bara på vår egen bots tidigare anrop, annars kan vem som helst stänga av Codex med en kommentar.
@@ -359,7 +368,8 @@ def main():
                 except Exception:
                     codex_status, codex_failed = "misslyckades", True
     checks = "röda" if c2["failed"] else "väntar" if c2["pending"] else "gröna" if c2["nchecks"] else "saknas"
-    head_line = f"Head: `{c['sha'][:7]}`" + (f" (aktuell: `{c2['sha'][:7]}`)" if moved else "")
+    cur_sha = now["head"]["sha"]
+    head_line = f"Granskad head: `{c['sha'][:7]}`" + (f" (aktuell: `{cur_sha[:7]}`)" if cur_sha != c["sha"] else "")
     lines = [MARK, f"## 🦀 VVB Gate: {verdict}",
              f"{head_line} · Checks: {checks} · Olösta trådar: {len(c2['threads'])}", "", "**Skäl**"]
     lines += [f"{i}. {r}" for i, r in enumerate(uniq[:8], 1)]

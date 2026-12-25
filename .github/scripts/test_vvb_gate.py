@@ -195,6 +195,20 @@ class DataTests(unittest.TestCase):
         self.assertNotIn("secret", out)
         self.assertIn("app.py", out)
 
+    def test_single_file_key_diff_is_fully_dropped(self):
+        diff = ("diff --git a/docs/ista_keys.txt b/docs/ista_keys.txt\nnew file\n--- /dev/null\n"
+                "+++ b/docs/ista_keys.txt\n+secret=1")
+        out, dropped = g.drop_key_files(diff, [{"filename": "docs/ista_keys.txt"}])
+        self.assertTrue(dropped)
+        self.assertNotIn("secret=1", out)
+
+    def test_renamed_key_file_is_dropped(self):
+        diff = ("diff --git a/docs/ista_keys.txt b/docs/keys.txt\n--- a/docs/ista_keys.txt\n"
+                "+++ b/docs/keys.txt\n+secret=2")
+        out, dropped = g.drop_key_files(diff, [{"filename": "docs/keys.txt", "previous_filename": "docs/ista_keys.txt"}])
+        self.assertTrue(dropped)
+        self.assertNotIn("secret=2", out)
+
     def test_extra_text_or_tool_blocks_rejected(self):
         class R:
             def __enter__(self): return self
