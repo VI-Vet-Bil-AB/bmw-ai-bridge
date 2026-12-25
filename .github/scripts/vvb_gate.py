@@ -326,6 +326,11 @@ def main():
              or bool(now.get("draft")) != bool(c["pr"].get("draft")) or now.get("state") != c["pr"].get("state"))
     cap2, hard2 = ceiling(dict(c2, pr=now))
     reasons = []
+    if c["truncated"]:
+        # Modellen kan ha sett en ofullständig diff (t.ex. misslyckad diff-hämtning). Den luckan försvinner
+        # inte för att den andra läsningen lyckas, så taket hålls kvar.
+        cap2 = min(cap2, "NEEDS_REVIEW", key=ORDER.get)
+        hard2 = list(hard2) + ["Granskningsunderlaget var ofullständigt (avklippt diff eller nyckelfil)."]
     if moved:
         reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
     verdict = cap2 if not moved else min(cap2, "NEEDS_REVIEW", key=ORDER.get)
