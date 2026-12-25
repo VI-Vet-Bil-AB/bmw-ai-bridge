@@ -161,10 +161,11 @@ class DataTests(unittest.TestCase):
                        notes=[], truncated=False, diff="+x"))
         finally:
             g.urllib.request.urlopen = orig
-        body = sent["body"]
+        user = __import__("json").loads(sent["body"])["messages"][0]["content"]
+        self.assertIn("docs/", user)
+        self.assertIn("src/", user)
         for leaked in ("kund@example.com", "ABC123", "WBA00000000000000"):
-            first = body.find("<pr_data>")
-            self.assertNotIn(leaked, body[first:], leaked)
+            self.assertNotIn(leaked, user, leaked)
 
     def test_lowercase_and_underscore_identifiers_are_masked(self):
         for v in ("wba00000000000000", "abc123", "ABC123_export", "_abc12d"):
@@ -182,6 +183,33 @@ class DataTests(unittest.TestCase):
         out = g.redact(s)
         self.assertNotIn("MIIEow", out)
         self.assertIn("[BORTTAGEN HEMLIGHET]", out)
+
+    def test_partial_pem_marks_review_incomplete(self):
+        self.assertTrue(g.partial_pem("-----BEGIN PRIVATE KEY-----\nabc"))
+        self.assertFalse(g.partial_pem("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"))
+
+    def test_key_files_are_dropped_from_diff(self):
+        diff = "diff --git a/docs/ista_keys.txt b/docs/ista_keys.txt\n+secret\ndiff --git a/app.py b/app.py\n+x=1"
+        out, dropped = g.drop_key_files(diff, [{"filename": "docs/ista_keys.txt"}, {"filename": "app.py"}])
+        self.assertTrue(dropped)
+        self.assertNotIn("secret", out)
+        self.assertIn("app.py", out)
+
+    def test_extra_text_or_tool_blocks_rejected(self):
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return b'{"stop_reason":"tool_use","content":[{"type":"text","text":"extra"},{"type":"tool_use","name":"dom","input":{"verdict":"SAFE_TO_MERGE","reasons":[],"blocking_findings":[],"disagrees_with_other_reviewers":false}}]}'
+
+        orig = g.urllib.request.urlopen
+        g.urllib.request.urlopen = lambda req, timeout=0: R()
+        try:
+            with self.assertRaises(ValueError):
+                g.ask(dict(pr={"title": "t", "user": {"login": "u"}, "body": ""}, sha="a" * 40, files=[], threads=[], notes=[],
+                           truncated=False, diff="+x"))
+        finally:
+            g.urllib.request.urlopen = orig
 
     def test_multiple_or_incomplete_tool_calls_rejected(self):
         class R:

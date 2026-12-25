@@ -35,7 +35,7 @@ SECRET = re.compile(
 # Personuppgifter och fordonsidentitet: e-post, personnummer, telefon, VIN, svenskt regnr.
 PII = re.compile(
     # fallstudie: kompakt personnummer (12 siffror) och telefon med mellanslag efter +46
-    r"([A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,24}|\b(?:19|20)?\d{6}[-+]?\d{4}\b|(?<![\w.])(?:\+46|0046|0)[\s\-]?7\d(?:[\s\-]?\d){7}\b"
+    r"([A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,24}|(?<![0-9])(?:19|20)?\d{6}[-+]?\d{4}(?![0-9])|(?<![0-9])(?:\+46|0046|0)[\s\-]?7\d(?:[\s\-]?\d){7}(?![0-9])"
     r"|(?<![A-Za-z0-9])(?=[A-HJ-NPR-Z0-9]{0,16}\d)(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])|(?<![A-Za-z0-9])[A-HJ-PR-UW-Z]{3}[ ]?\d{2}[0-9A-HJ-PR-UW-Z](?![A-Za-z0-9]))", re.I)
 # Bara kända granskningsbotar skickas vidare. Människors kommentarer kan innehålla kunduppgifter och stannar i GitHub.
 REVIEWERS = re.compile(r"^(kilo-code-bot|kiloconnect|chatgpt-codex-connector|cursor|coderabbitai|coldtea-pr-lens|codecov|gitar-bot)(\[bot\])?$")
@@ -89,6 +89,29 @@ def redact(s):
 def minimize(s):
     """För fritext från GitHub (beskrivning, kommentarer): maska även personuppgifter och bryt våra datataggar."""
     return re.sub(r"(?i)<\s*/?\s*pr_data", "<pr-data", PII.sub("[MASKAT]", redact(s)))
+
+
+KEYFILE = re.compile(r"(^|/)ista_keys\.txt$", re.I)
+PEM_OPEN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
+def partial_pem(s):
+    """Öppet PEM-block utan slutmarkör (t.ex. avklippt patch) gör granskningen ofullständig."""
+    return len(PEM_OPEN.findall(s or "")) > len(re.findall(r"-----END [A-Z ]*PRIVATE KEY-----", s or ""))
+
+
+def drop_key_files(diff, files):
+    """Ta bort diff-avsnitt för nyckelfiler (ista_keys.txt) innan texten lämnar GitHub."""
+    names = [f["filename"] for f in files if KEYFILE.search(f["filename"])]
+    if not names:
+        return diff, False
+    parts = re.split(r"\n(?=diff --git )", diff)
+    if len(parts) == 1:
+        parts = re.split(r"\n(?=--- )", diff)
+    kept = [p for p in parts if not any(n in p.split("\n", 1)[0] for n in names)]
+    if len(kept) != len(parts):
+        return "\n".join(kept), True
+    return diff, False
 
 
 def login(x):
@@ -149,6 +172,10 @@ def collect():
         diff = gh(f"/repos/{REPO}/pulls/{PR}", accept="application/vnd.github.diff")
     except urllib.error.HTTPError:
         diff = "\n".join(f"--- {f['filename']}\n{f.get('patch', '[ingen patch]')}" for f in files)
+        truncated = True
+    diff, dropped = drop_key_files(diff, files)
+    truncated = truncated or dropped
+    if partial_pem(diff) or any(partial_pem(n) for n in notes):
         truncated = True
     diff = minimize(diff)  # maska hela diffen innan ev. avklippning, annars kan en hemlighet bli halv
     if len(diff) > MAX_DIFF:
@@ -232,9 +259,11 @@ def normalize(out):
 def ask(c):
     p = c["pr"]
     first = lambda t: ((t.get("comments") or {}).get("nodes") or [{}])[0] or {}
+    eligible = sorted((t for t in c["threads"] if REVIEWERS.match(login(first(t)))),
+                      key=lambda t: bool(t.get("isOutdated")))
     th = "\n".join(f"- [{minimize(login(first(t)))}] {minimize(t.get('path') or '')}: {minimize(first(t).get('body'))[:600]}"
-                   for t in c["threads"][:30] if REVIEWERS.match(login(first(t))))
-    notes = minimize("\n".join(c["notes"]))[:20000]
+                   for t in eligible[:30])
+    notes = minimize("\n".join(n[:1500] for n in (minimize(x) for x in c["notes"][-25:])))[:20000]
     diff = minimize(c["diff"])  # även koden: testdata och fixtures kan innehålla kunduppgifter
     user = (f"<pr_data>\nRepo: {REPO}\nPR #{PR}: {minimize(p['title'])}\nFörfattare: {minimize(p['user']['login'])}\nHead: {c['sha']}\n"
             f"Filer ({len(c['files'])}): " + ", ".join(minimize(f["filename"]) for f in c["files"][:80]) +
@@ -248,10 +277,11 @@ def ask(c):
                                           "content-type": "application/json"})
     with urllib.request.urlopen(req, timeout=240) as r:
         d = json.loads(r.read())
-    calls = [b.get("input") for b in d.get("content") or [] if b.get("type") == "tool_use" and b.get("name") == "dom"]
-    if d.get("stop_reason") != "tool_use" or len(calls) != 1:
+    blocks = d.get("content") or []
+    if (d.get("stop_reason") != "tool_use" or len(blocks) != 1 or blocks[0].get("type") != "tool_use"
+            or blocks[0].get("name") != "dom"):
         raise ValueError("modellen gav inte exakt ett avslutat dom-anrop")
-    return normalize(calls[0]), d.get("usage", {})
+    return normalize(blocks[0].get("input")), d.get("usage", {})
 
 
 def upsert(body):
@@ -278,29 +308,28 @@ def main():
     except Exception as e:  # visa aldrig nyckel eller rå svarstext
         code = getattr(e, "code", "")
         err = f"Modellanropet misslyckades ({type(e).__name__} {code}).".replace(" )", ")")
-    verdict = cap
-    reasons = list(hard)
+
+    # Läs om hårda regler precis före publicering: trådar, checks, draft och begärda ändringar
+    # kan ha ändrats under modellanropet utan att head-SHA byter.
+    c2 = collect()
+    now = get_pr()
+    moved = (c2["sha"] != c["sha"] or now["head"]["sha"] != c2["sha"]
+             or (c2["pr"].get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha"))
+    cap2, hard2 = ceiling(c2)
+    reasons = []
+    if moved:
+        reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
+    verdict = cap2 if not moved else min(cap2, "NEEDS_REVIEW", key=ORDER.get)
     if model:
         if ORDER[model["verdict"]] < ORDER[verdict]:
             verdict = model["verdict"]
         if model["blocking_findings"]:
             verdict = "BLOCKED"
-        reasons += [clean(x) for x in model["blocking_findings"] + model["reasons"]]
+        model_reasons = [clean(x) for x in model["blocking_findings"] + model["reasons"]]
     else:
         verdict = min(verdict, "NEEDS_REVIEW", key=ORDER.get)
-        reasons.append(err)
-
-    # Läs om hårda regler precis före publicering: trådar, checks, draft och begärda ändringar
-    # kan ha ändrats under modellanropet utan att head-SHA byter.
-    c2 = collect()
-    moved = c2["sha"] != c["sha"] or (c2["pr"].get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha")
-    if moved:
-        verdict = min(verdict, "NEEDS_REVIEW", key=ORDER.get)
-        reasons.insert(0, "Head eller bas flyttades under granskningen. Kör gaten igen.")
-    cap2, hard2 = ceiling(c2)
-    if ORDER[cap2] < ORDER[verdict]:
-        verdict = cap2
-    reasons += [x for x in hard2 if x not in reasons]
+        model_reasons = [err] if err else []
+    reasons = reasons + list(hard2) + model_reasons
 
     seen, uniq = set(), []
     for r in reasons:
@@ -311,16 +340,15 @@ def main():
         uniq = ["Inga hinder hittade."]
     disagree = bool(model and model["disagrees_with_other_reviewers"])
     codex = bool(c2["sensitive"]) or disagree
-    codex_status = "nej"
+    codex_status, codex_failed = "nej", False
     if codex and not DRY:
         tag = f"<!-- vvb-gate-codex:{c['sha']} -->"
         if moved:
             codex_status = "inte anropad (head flyttad)"
         else:
-            comments = pages(f"/repos/{REPO}/issues/{PR}/comments")
             # Lita bara på vår egen bots tidigare anrop, annars kan vem som helst stänga av Codex med en kommentar.
             if any(login(cm) == BOT and tag in (cm.get("body") or "") and (cm.get("body") or "").startswith("@codex review")
-                   for cm in comments):
+                   for cm in c2["comments"]):
                 codex_status = "ja (redan anropad)"
             else:
                 focus = clean(model.get("codex_focus", "")) if model else ""
@@ -329,10 +357,11 @@ def main():
                        {"body": f"@codex review\n\n{focus or 'Fokus: känsliga filer i den här PR:en.'}\n{tag}"})
                     codex_status = "ja"
                 except Exception:
-                    codex_status = "misslyckades"
+                    codex_status, codex_failed = "misslyckades", True
     checks = "röda" if c2["failed"] else "väntar" if c2["pending"] else "gröna" if c2["nchecks"] else "saknas"
+    head_line = f"Head: `{c['sha'][:7]}`" + (f" (aktuell: `{c2['sha'][:7]}`)" if moved else "")
     lines = [MARK, f"## 🦀 VVB Gate: {verdict}",
-             f"Head: `{c['sha'][:7]}` · Checks: {checks} · Olösta trådar: {len(c2['threads'])}", "", "**Skäl**"]
+             f"{head_line} · Checks: {checks} · Olösta trådar: {len(c2['threads'])}", "", "**Skäl**"]
     lines += [f"{i}. {r}" for i, r in enumerate(uniq[:8], 1)]
     lines += ["", "Känsligt område: " + ("ja: " + ", ".join(f"`{f}`" for f in c2["sensitive"][:5]) if c2["sensitive"] else "nej")
               + f" · Codex: {codex_status}",
@@ -340,7 +369,7 @@ def main():
               "", "Merge kräver alltid Kristians separata OK."]
     upsert("\n".join(lines))
     print(f"verdict={verdict} cap={cap2} model={(model or {}).get('verdict')} codex={codex_status} usage={usage}")
-    if err:
+    if err or codex_failed:
         sys.exit(1)
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ on:
       - ".github/scripts/vvb_gate.py"
       - ".github/scripts/test_vvb_gate.py"
       - ".github/workflows/claude-gate.yml"
+      - ".github/workflows/vvb-gate-tests.yml"
 permissions:
   contents: read
 jobs:
