@@ -13,7 +13,7 @@ GH = os.environ["GH_TOKEN"]
 KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 BODY = os.environ.get("BODY", "")
-CMD = BODY.split()
+CMD = [tok.lower() for tok in BODY.split()]
 MODEL = "claude-opus-5-5" if CMD[:3] == ["@claude", "gate", "opus"] else "claude-sonnet-5-5"
 MARK = "<!-- vvb-gate -->"
 MAX_DIFF = 180_000
@@ -83,6 +83,9 @@ def status_results(st):
 
 def redact(s):
     s = SECRET.sub("[BORTTAGEN HEMLIGHET]", s or "")
+    # Slutmarkör utan öppning: innehållet före kan vara nyckelmaterial.
+    if "-----END " in s and "PRIVATE KEY-----" in s and "-----BEGIN " not in s.split("-----END ", 1)[0]:
+        s = re.sub(r"(?s)^.*?-----END [A-Z ]*PRIVATE KEY-----", "[BORTTAGEN HEMLIGHET]", s, count=1)
     # Obegränsad PEM-block (t.ex. avklippt patch) maskeras till slutet.
     return re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", "[BORTTAGEN HEMLIGHET]", s, flags=re.S)
 
@@ -196,25 +199,21 @@ def collect():
     changes = sorted(u for u, s in latest.items() if s == "CHANGES_REQUESTED")
     files = pages(f"/repos/{REPO}/pulls/{PR}/files")
     truncated = False
-    if any(is_key_file(f) for f in files):
-        # Kan inte matcha nyckelfiler pålitligt i rå git-diff (escapade sökvägar) -> bygg från fil-API:et.
-        diff, dropped = fallback_diff(files)
+    # Diffen byggs alltid från fil-API:et (en strukturerad läsning, inga git-escapade sökvägar och
+    # ingen andra hämtning som kan hinna se en annan head).
+    diff, dropped = fallback_diff(files)
+    truncated = dropped or any("patch" not in f for f in files)
+    if "PRIVATE KEY-----" in diff or any("PRIVATE KEY-----" in n[1] for n in notes[:25]):
         truncated = True
-    else:
-        try:
-            diff = gh(f"/repos/{REPO}/pulls/{PR}", accept="application/vnd.github.diff")
-        except urllib.error.HTTPError:
-            diff, dropped = fallback_diff(files)
-            truncated = True
-        diff, dropped = drop_key_files(diff, files)
-    truncated = truncated or dropped
-    if partial_pem(diff) or any(partial_pem(n[1]) for n in notes[:25]):
+    if len(files) >= 300:
         truncated = True
     diff = minimize(diff)  # maska hela diffen innan ev. avklippning, annars kan en hemlighet bli halv
     if len(diff) > MAX_DIFF:
         diff, truncated = diff[:MAX_DIFF], True
+    st_ok = st_n if (st_n and not st_failed and not st_pending) else 0
+    effective = [c for c in runs if c["conclusion"] in ("success", "neutral")]
     return dict(pr=p, sha=sha, failed=failed, pending=pending, threads=th, changes=changes, files=files,
-                diff=diff, truncated=truncated, nchecks=len(runs) + st_n, notes=notes[:25], comments=comments,
+                diff=diff, truncated=truncated, nchecks=len(effective) + st_ok, notes=notes[:25], comments=comments,
                 sensitive=sorted({n for f in files for n in (f["filename"], f.get("previous_filename") or "")
                                   if n and SENSITIVE.search(n)}))
 
@@ -237,13 +236,13 @@ def ceiling(c):
     if c["pending"]:
         why.append("Checks som inte är klara: " + ", ".join(c["pending"][:6]))
     if c["nchecks"] == 0:
-        why.append("Inga checks har körts på den här committen")
+        why.append("Inga checks med ett riktigt resultat (inte bara skippade) har körts på den här committen")
     if c["threads"]:
         why.append(f"{len(c['threads'])} olösta review-trådar")
     if c["changes"]:
         why.append("Ändringar begärda av: " + ", ".join(c["changes"]))
     if c["truncated"]:
-        why.append("Diffen är för stor för att granskas i sin helhet")
+        why.append("Diffen är ofullständig eller för stor för att granskas i sin helhet")
     return ("NEEDS_REVIEW" if why else "SAFE_TO_MERGE"), why
 
 
@@ -315,7 +314,8 @@ def ask(c):
     if (d.get("stop_reason") != "tool_use" or len(blocks) != 1 or blocks[0].get("type") != "tool_use"
             or blocks[0].get("name") != "dom"):
         raise ValueError("modellen gav inte exakt ett avslutat dom-anrop")
-    return normalize(blocks[0].get("input")), d.get("usage", {})
+    usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    return normalize(blocks[0].get("input")), usage
 
 
 def upsert(body):
@@ -360,23 +360,28 @@ def main():
         # inte för att den andra läsningen lyckas, så taket hålls kvar.
         cap2 = min(cap2, "NEEDS_REVIEW", key=ORDER.get)
         hard2 = list(hard2) + ["Granskningsunderlaget var ofullständigt (avklippt diff eller nyckelfil)."]
+    head_moved = c2["sha"] != c["sha"] or now["head"]["sha"] != c["sha"]
+    base_moved = (now.get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha")
+    pr_changed = bool(now.get("draft")) != bool(c["pr"].get("draft")) or now.get("state") != c["pr"].get("state")
     if moved:
-        if now["head"]["sha"] != c["sha"] or (now.get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha"):
+        if head_moved or base_moved:
             reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
         else:
-            reasons.append(f"PR:ens state ändrades under granskningen ({c['pr'].get('state')} -> {now.get('state')}"
-                           + (", Draft" if now.get("draft") != c["pr"].get("draft") else "") + "). Kör gaten igen.")
+            reasons.append(f"PR:ens status ändrades under granskningen (state={now.get('state')}, draft={bool(now.get('draft'))}). "
+                           "Kör gaten igen.")
     verdict = cap2 if not moved else min(cap2, "NEEDS_REVIEW", key=ORDER.get)
+    blockers = []
     if model:
         if ORDER[model["verdict"]] < ORDER[verdict]:
             verdict = model["verdict"]
-        if model["blocking_findings"]:
+        blockers = [clean(x) for x in model["blocking_findings"] if clean(x)]
+        if blockers:
             verdict = "BLOCKED"
         model_reasons = [clean(x) for x in model["blocking_findings"] + model["reasons"]]
     else:
         verdict = min(verdict, "NEEDS_REVIEW", key=ORDER.get)
         model_reasons = [err] if err else []
-    reasons = reasons + list(hard2) + model_reasons
+    reasons = blockers + reasons + list(hard2) + [x for x in model_reasons if x not in blockers]
 
     seen, uniq = set(), []
     for r in reasons:
@@ -384,14 +389,18 @@ def main():
             seen.add(r)
             uniq.append(r)
     if not uniq:
-        uniq = ["Inga hinder hittade."]
+        uniq = {"BLOCKED": ["Blockerande fynd (detaljer saknas i sammanfattningen)."],
+                "NEEDS_REVIEW": ["Kan inte godkännas säkert (detaljer saknas i sammanfattningen)."]}.get(
+                    verdict, ["Inga hinder hittade."])
     disagree = bool(model and model["disagrees_with_other_reviewers"])
     codex = bool(c2["sensitive"]) or disagree
     codex_status, codex_failed = "nej", False
     if codex and not DRY:
         tag = f"<!-- vvb-gate-codex:{c['sha']} -->"
         if moved or now["head"]["sha"] != c["sha"]:
-            codex_status = "inte anropad (head flyttad)"
+            why = "head flyttad" if (head_moved or now["head"]["sha"] != c["sha"]) else (
+                "bas flyttad" if base_moved else "PR-status ändrad")
+            codex_status = f"inte anropad ({why})"
         else:
             # Lita bara på vår egen bots tidigare anrop, annars kan vem som helst stänga av Codex med en kommentar.
             if any(login(cm) == BOT and tag in (cm.get("body") or "") and (cm.get("body") or "").startswith("@codex review")
@@ -405,8 +414,15 @@ def main():
                     codex_status = "ja"
                 except Exception:
                     codex_status, codex_failed = "misslyckades", True
+    # Sista kontrollen efter Codex-anropet: publicera aldrig en dom för en head som hunnit flyttas.
+    final = get_pr()
+    if (final["head"]["sha"] != now["head"]["sha"] or (final.get("base") or {}).get("sha") != (now.get("base") or {}).get("sha")
+            or bool(final.get("draft")) != bool(now.get("draft")) or final.get("state") != now.get("state")):
+        moved, verdict = True, min(verdict, "NEEDS_REVIEW", key=ORDER.get)
+        reasons.insert(0, "Head, bas eller PR-status ändrades igen precis före publicering. Kör gaten igen.")
+        now = final
     checks = "röda" if c2["failed"] else "väntar" if c2["pending"] else "gröna" if c2["nchecks"] else "saknas"
-    if cur_sha_check := (c2["sha"] != now["head"]["sha"]):
+    if c2["sha"] != now["head"]["sha"]:
         checks += f" (för `{c2['sha'][:7]}`)"
     cur_sha = now["head"]["sha"]
     head_line = f"Granskad head: `{c['sha'][:7]}`" + (f" (aktuell: `{cur_sha[:7]}`)" if cur_sha != c["sha"] else "")
