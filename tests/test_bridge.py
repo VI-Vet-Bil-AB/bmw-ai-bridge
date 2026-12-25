@@ -1318,6 +1318,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
             assert ista_cli._proc.pid != ista_cli._dcan_proc.pid
 
         # 5. Verify EVERY new Diesel DDE, ZF 8HP, EV HV (SME), Air Suspension (EHC), RDC & ACSM preset against REAL .prg files on disk!
+        _require_installed(cfg.paths.ediabas_ecu)
         for preset_name in (
             "universal_diesel_dde", "universal_zf8hp_trans",
             "universal_ev_hv_deep", "universal_ev_hv_gen5", "universal_air_suspension_rdc",
