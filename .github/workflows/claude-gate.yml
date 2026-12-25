@@ -15,10 +15,10 @@ jobs:
   gate:
     # Betrodda operatörer: kristianlyckebris (152076789) och vvb-1 (232140892).
     # I en organisation kommenterar ägare som MEMBER, så author_association räcker inte.
-    if: >
-      github.event.issue.pull_request
-        && (github.event.comment.user.id == 152076789 || github.event.comment.user.id == 232140892)
-      && (github.event.comment.body == '@claude gate' || startsWith(github.event.comment.body, '@claude gate ') || startsWith(github.event.comment.body, '@claude gate opus'))
+    # Betrodda operatörer: kristianlyckebris (152076789) och vvb-1 (232140892).
+    # I en organisation kommenterar ägare som MEMBER, så author_association räcker inte.
+    if: >-
+      github.event.issue.pull_request && (github.event.comment.user.id == 152076789 || github.event.comment.user.id == 232140892) && (github.event.comment.body == '@claude gate' || startsWith(github.event.comment.body, '@claude gate ') || startsWith(github.event.comment.body, '@claude gate opus'))
     concurrency:
       group: claude-gate-${{ github.event.issue.number }}
       cancel-in-progress: true
