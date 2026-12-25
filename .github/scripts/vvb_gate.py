@@ -13,7 +13,8 @@ GH = os.environ["GH_TOKEN"]
 KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 DRY = os.environ.get("DRY_RUN") == "1"
 BODY = os.environ.get("BODY", "")
-MODEL = "claude-opus-5-5" if BODY.startswith("@claude gate opus") else "claude-sonnet-5-5"
+CMD = BODY.split()
+MODEL = "claude-opus-5-5" if CMD[:3] == ["@claude", "gate", "opus"] else "claude-sonnet-5-5"
 MARK = "<!-- vvb-gate -->"
 MAX_DIFF = 180_000
 ORDER = {"BLOCKED": 0, "NEEDS_REVIEW": 1, "SAFE_TO_MERGE": 2}
@@ -97,22 +98,42 @@ PEM_OPEN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 def partial_pem(s):
     """Öppet PEM-block utan slutmarkör (t.ex. avklippt patch) gör granskningen ofullständig."""
-    return len(PEM_OPEN.findall(s or "")) > len(re.findall(r"-----END [A-Z ]*PRIVATE KEY-----", s or ""))
+    bal = 0
+    for m in re.finditer(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|-----END [A-Z ]*PRIVATE KEY-----", s or ""):
+        bal += 1 if m.group(0).startswith("-----BEGIN") else -1
+        if bal < 0:
+            return True
+    return bal > 0
 
 
-def drop_key_files(diff, files):
+def is_key_file(f):
+    return any(n and KEYFILE.search(n) for n in (f.get("filename"), f.get("previous_filename") or ""))
+
+
+def drop_key_files(diff, files, git_format=True):
     """Ta bort diff-avsnitt för nyckelfiler (ista_keys.txt) innan texten lämnar GitHub."""
-    names = [n for f in files for n in (f["filename"], f.get("previous_filename") or "") if n and KEYFILE.search(n)]
+    names = [n for f in files if is_key_file(f)
+             for n in (f["filename"], f.get("previous_filename") or "") if n]
     if not names:
         return diff, False
-    if "diff --git " in diff:
-        parts = re.split(r"\n(?=diff --git )", diff)
-    else:
-        parts = re.split(r"\n(?=--- )", diff)
+    if not git_format:
+        return diff, False  # anroparen bygger redan fallback-diffen utan nyckelfiler
+    parts = re.split(r"\n(?=diff --git )", diff)
     kept = [p for p in parts if not any(n in p.split("\n", 1)[0] for n in names)]
     if len(kept) != len(parts):
         return "\n".join(kept), True
     return diff, False
+
+
+def fallback_diff(files):
+    """Diff från fil-API:et när hela diffen inte gick att hämta. Nyckelfiler utesluts här, strukturerat."""
+    kept, skipped = [], False
+    for f in files:
+        if is_key_file(f):
+            skipped = True
+            continue
+        kept.append(f"--- {f['filename']}\n{f.get('patch', '[ingen patch]')}")
+    return "\n".join(kept), skipped
 
 
 def login(x):
@@ -175,14 +196,19 @@ def collect():
     changes = sorted(u for u, s in latest.items() if s == "CHANGES_REQUESTED")
     files = pages(f"/repos/{REPO}/pulls/{PR}/files")
     truncated = False
-    try:
-        diff = gh(f"/repos/{REPO}/pulls/{PR}", accept="application/vnd.github.diff")
-    except urllib.error.HTTPError:
-        diff = "\n".join(f"--- {f['filename']}\n{f.get('patch', '[ingen patch]')}" for f in files)
+    if any(is_key_file(f) for f in files):
+        # Kan inte matcha nyckelfiler pålitligt i rå git-diff (escapade sökvägar) -> bygg från fil-API:et.
+        diff, dropped = fallback_diff(files)
         truncated = True
-    diff, dropped = drop_key_files(diff, files)
+    else:
+        try:
+            diff = gh(f"/repos/{REPO}/pulls/{PR}", accept="application/vnd.github.diff")
+        except urllib.error.HTTPError:
+            diff, dropped = fallback_diff(files)
+            truncated = True
+        diff, dropped = drop_key_files(diff, files)
     truncated = truncated or dropped
-    if partial_pem(diff) or any(partial_pem(n[1]) for n in notes):
+    if partial_pem(diff) or any(partial_pem(n[1]) for n in notes[:25]):
         truncated = True
     diff = minimize(diff)  # maska hela diffen innan ev. avklippning, annars kan en hemlighet bli halv
     if len(diff) > MAX_DIFF:
@@ -308,6 +334,9 @@ def clean(s):
 
 
 def main():
+    if len(CMD) < 2 or CMD[:2] != ["@claude", "gate"] or (len(CMD) > 2 and CMD[2] != "opus") or len(CMD) > 3:
+        print("Ignorerar: ogiltigt gate-kommando")
+        return
     c = collect()
     cap, hard = ceiling(c)
     model, usage, err = None, {}, None
@@ -332,7 +361,11 @@ def main():
         cap2 = min(cap2, "NEEDS_REVIEW", key=ORDER.get)
         hard2 = list(hard2) + ["Granskningsunderlaget var ofullständigt (avklippt diff eller nyckelfil)."]
     if moved:
-        reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
+        if now["head"]["sha"] != c["sha"] or (now.get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha"):
+            reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
+        else:
+            reasons.append(f"PR:ens state ändrades under granskningen ({c['pr'].get('state')} -> {now.get('state')}"
+                           + (", Draft" if now.get("draft") != c["pr"].get("draft") else "") + "). Kör gaten igen.")
     verdict = cap2 if not moved else min(cap2, "NEEDS_REVIEW", key=ORDER.get)
     if model:
         if ORDER[model["verdict"]] < ORDER[verdict]:
@@ -373,6 +406,8 @@ def main():
                 except Exception:
                     codex_status, codex_failed = "misslyckades", True
     checks = "röda" if c2["failed"] else "väntar" if c2["pending"] else "gröna" if c2["nchecks"] else "saknas"
+    if cur_sha_check := (c2["sha"] != now["head"]["sha"]):
+        checks += f" (för `{c2['sha'][:7]}`)"
     cur_sha = now["head"]["sha"]
     head_line = f"Granskad head: `{c['sha'][:7]}`" + (f" (aktuell: `{cur_sha[:7]}`)" if cur_sha != c["sha"] else "")
     lines = [MARK, f"## 🦀 VVB Gate: {verdict}",

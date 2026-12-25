@@ -18,7 +18,7 @@ jobs:
     if: >
       github.event.issue.pull_request
         && (github.event.comment.user.id == 152076789 || github.event.comment.user.id == 232140892)
-      && startsWith(github.event.comment.body, '@claude gate')
+      && (github.event.comment.body == '@claude gate' || startsWith(github.event.comment.body, '@claude gate ') || startsWith(github.event.comment.body, '@claude gate opus'))
     concurrency:
       group: claude-gate-${{ github.event.issue.number }}
       cancel-in-progress: true

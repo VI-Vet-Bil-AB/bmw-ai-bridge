@@ -209,6 +209,14 @@ class DataTests(unittest.TestCase):
         self.assertTrue(dropped)
         self.assertNotIn("secret=2", out)
 
+    def test_fallback_diff_skips_key_files(self):
+        files = [{"filename": "docs/ista_keys.txt", "patch": "+secret=3"},
+                 {"filename": "src/a.py", "patch": "+x=1"}]
+        out, skipped = g.fallback_diff(files)
+        self.assertTrue(skipped)
+        self.assertNotIn("secret=3", out)
+        self.assertIn("src/a.py", out)
+
     def test_extra_text_or_tool_blocks_rejected(self):
         class R:
             def __enter__(self): return self
