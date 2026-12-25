@@ -37,4 +37,6 @@ merge_protections:
       - base = main
     success_conditions:
       - 'title ~= ^[a-z][a-z0-9-]*(?:\([^()]+\))?!?: \S.*$'
-# no automatic conflict resolution
+merge_queue:
+  status_comments: outcomes
+  max_parallel_checks: 4
