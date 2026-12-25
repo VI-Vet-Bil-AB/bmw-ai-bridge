@@ -37,14 +37,6 @@ class StatusTests(unittest.TestCase):
                          ["commit-status (okänt läge)"])
 
 
-class FilterTests(unittest.TestCase):
-    def test_only_exact_own_actions_jobs_are_skipped(self):
-        self.assertTrue(g.own({"name": "gate", "app": {"slug": "github-actions"}}))
-        self.assertFalse(g.own({"name": "gate", "app": {"slug": "other-app"}}))
-        self.assertFalse(g.own({"name": "claude-security-scan", "app": {"slug": "github-actions"}}))
-        self.assertFalse(g.own({"name": "gate-e2e", "app": None}))
-
-
 class CeilingTests(unittest.TestCase):
     def test_clean_is_safe(self):
         self.assertEqual(g.ceiling(ctx()), ("SAFE_TO_MERGE", []))
@@ -77,7 +69,7 @@ class DataTests(unittest.TestCase):
             self.assertIn("[BORTTAGEN HEMLIGHET]", g.redact("x " + v + " y"), v)
 
     def test_pii_masked_in_free_text(self):
-        for v in ("kund@example.com", "850101-1234", "070-123 45 67", "+46701234567", "WBA8E1C50GK123456", "ABC123", "ABC 12D"):
+        for v in ("kund@example.com", "850101-1234", "070-123 45 67", "+46701234567", "WBA00000000000000", "ABC123", "ABC 12D"):
             out = g.minimize("Kunden " + v + " ringde")
             self.assertNotIn(v, out, v)
         self.assertEqual(g.minimize("const total = sum(items)"), "const total = sum(items)")
@@ -99,7 +91,7 @@ class DataTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
             def read(self):
-                return b'{"content":[{"type":"tool_use","name":"dom","input":{"verdict":"NEEDS_REVIEW","disagrees_with_other_reviewers":false}}],"usage":{}}'
+                return b'{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"dom","input":{"verdict":"NEEDS_REVIEW","reasons":[],"blocking_findings":[],"disagrees_with_other_reviewers":false}}],"usage":{}}'
 
         def fake(req, timeout=0):
             sent["body"] = req.data.decode()
@@ -125,13 +117,14 @@ class DataTests(unittest.TestCase):
             self.assertNotIn("@", g.minimize("kontakt " + mail + " slut"), mail)
 
     def test_model_output_is_coerced(self):
-        n = g.normalize({"verdict": "BLOCKED", "reasons": "en sträng", "blocking_findings": None,
+        n = g.normalize({"verdict": "BLOCKED", "reasons": "en sträng", "blocking_findings": "",
                          "disagrees_with_other_reviewers": "true"})
         self.assertEqual(n["reasons"], ["en sträng"])
         self.assertEqual(n["blocking_findings"], [])
         self.assertIs(n["disagrees_with_other_reviewers"], True)
         self.assertEqual(n["codex_focus"], "")
-        self.assertIs(g.normalize({"verdict": "SAFE_TO_MERGE", "disagrees_with_other_reviewers": " False "})
+        self.assertIs(g.normalize({"verdict": "SAFE_TO_MERGE", "reasons": [], "blocking_findings": [],
+                                   "disagrees_with_other_reviewers": " False "})
                       ["disagrees_with_other_reviewers"], False)
 
     def test_malformed_model_output_is_rejected(self):
@@ -144,6 +137,78 @@ class DataTests(unittest.TestCase):
                     {"verdict": "SAFE_TO_MERGE", "reasons": []}):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 g.normalize(bad)
+
+    def test_paths_are_minimized(self):
+        sent = {}
+
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return b'{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"dom","input":{"verdict":"NEEDS_REVIEW","reasons":[],"blocking_findings":[],"disagrees_with_other_reviewers":false}}],"usage":{}}'
+
+        def fake(req, timeout=0):
+            sent["body"] = req.data.decode()
+            return R()
+
+        orig = g.urllib.request.urlopen
+        g.urllib.request.urlopen = fake
+        try:
+            g.ask(dict(pr={"title": "t", "user": {"login": "u"}, "body": ""}, sha="a" * 40,
+                       files=[{"filename": "docs/kund@example.com_ABC123.txt"}],
+                       threads=[{"path": "src/ABC123_WBA00000000000000.py",
+                                 "comments": {"nodes": [{"author": {"login": "kilo-code-bot"}, "body": "se docs/kund@example.com"}]}}],
+                       notes=[], truncated=False, diff="+x"))
+        finally:
+            g.urllib.request.urlopen = orig
+        body = sent["body"]
+        for leaked in ("kund@example.com", "ABC123", "WBA00000000000000"):
+            first = body.find("<pr_data>")
+            self.assertNotIn(leaked, body[first:], leaked)
+
+    def test_lowercase_and_underscore_identifiers_are_masked(self):
+        for v in ("wba00000000000000", "abc123", "ABC123_export", "_abc12d"):
+            self.assertNotIn(v, g.minimize("fil " + v + " slut"), v)
+
+    def test_bearer_and_authorization_are_masked(self):
+        tok = "opaque" + "x" * 24
+        for s in ("Authorization: Bearer " + tok, "authorization: Basic " + tok,
+                  "Authorization = " + tok, "bearer " + tok, "ISTA_DIAGDOC_KEY=" + "a1" * 16):
+            out = g.redact(s)
+            self.assertNotIn("opaque" if "opaque" in s else ("Basic" if "Basic" in s else "a1a1"), out, s)
+
+    def test_partial_pem_block_is_masked(self):
+        s = "diff -----BEGIN PRIVATE KEY-----\nMIIEow" + "A" * 40
+        out = g.redact(s)
+        self.assertNotIn("MIIEow", out)
+        self.assertIn("[BORTTAGEN HEMLIGHET]", out)
+
+    def test_multiple_or_incomplete_tool_calls_rejected(self):
+        class R:
+            def __init__(self, payload): self.payload = payload
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return self.payload
+
+        def fake(payload):
+            return lambda req, timeout=0: R(payload)
+
+        base = {"verdict": "SAFE_TO_MERGE", "reasons": [], "blocking_findings": [], "disagrees_with_other_reviewers": False}
+        cases = [
+            b'{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"dom","input":' + __import__("json").dumps(base).encode() +
+            b'},{"type":"tool_use","name":"dom","input":{"verdict":"BLOCKED","reasons":[],"blocking_findings":["x"],"disagrees_with_other_reviewers":false}}]}',
+            b'{"stop_reason":"max_tokens","content":[{"type":"tool_use","name":"dom","input":' + __import__("json").dumps(base).encode() + b'}]}',
+            b'{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"dom","input":{"verdict":"SAFE_TO_MERGE","disagrees_with_other_reviewers":false}}]}',
+        ]
+        orig = g.urllib.request.urlopen
+        try:
+            for payload in cases:
+                g.urllib.request.urlopen = fake(payload)
+                with self.assertRaises(ValueError):
+                    g.ask(dict(pr={"title": "t", "user": {"login": "u"}, "body": ""}, sha="a" * 40, files=[], threads=[], notes=[],
+                               truncated=False, diff="+x"))
+        finally:
+            g.urllib.request.urlopen = orig
 
     def test_masking_is_linear_on_long_runs(self):
         import time

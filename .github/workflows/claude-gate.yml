@@ -1,4 +1,4 @@
-# VVB Claude-gate v1.4. Read-only dom på exakt head. Merge kräver alltid Kristians OK.
+# VVB Claude-gate v1.5. Read-only dom på exakt head. Merge kräver alltid Kristians OK.
 # Anropar Claude API direkt (ingen agent, inga verktyg). Hårda regler ligger i .github/scripts/vvb_gate.py.
 name: Claude Gate
 # Triggas bara via kommentar => workflow och script körs alltid från default branch, aldrig PR-styrd kod med secrets.
@@ -7,15 +7,17 @@ on:
     types: [created]
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
   issues: write
   checks: read
   statuses: read
 jobs:
   gate:
+    # Betrodda operatörer: kristianlyckebris (152076789) och vvb-1 (232140892).
+    # I en organisation kommenterar ägare som MEMBER, så author_association räcker inte.
     if: >
       github.event.issue.pull_request
-        && github.event.comment.author_association == 'OWNER'
+        && (github.event.comment.user.id == 152076789 || github.event.comment.user.id == 232140892)
       && startsWith(github.event.comment.body, '@claude gate')
     concurrency:
       group: claude-gate-${{ github.event.issue.number }}
@@ -23,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
