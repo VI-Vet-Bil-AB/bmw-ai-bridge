@@ -83,8 +83,8 @@ def status_results(st):
 
 def redact(s):
     s = SECRET.sub("[BORTTAGEN HEMLIGHET]", s or "")
-    # Slutmarkör utan öppning: innehållet före kan vara nyckelmaterial.
-    if "-----END " in s and "PRIVATE KEY-----" in s and "-----BEGIN " not in s.split("-----END ", 1)[0]:
+    # Slutmarkör utan öppning (tidigare block är redan maskerade): innehållet före kan vara nyckelmaterial.
+    if re.search(r"-----END [A-Z ]*PRIVATE KEY-----", s):
         s = re.sub(r"(?s)^.*?-----END [A-Z ]*PRIVATE KEY-----", "[BORTTAGEN HEMLIGHET]", s, count=1)
     # Obegränsad PEM-block (t.ex. avklippt patch) maskeras till slutet.
     return re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", "[BORTTAGEN HEMLIGHET]", s, flags=re.S)
@@ -135,7 +135,9 @@ def fallback_diff(files):
         if is_key_file(f):
             skipped = True
             continue
-        kept.append(f"--- {f['filename']}\n{f.get('patch', '[ingen patch]')}")
+        prev = f" (tidigare: {f['previous_filename']})" if f.get("previous_filename") else ""
+        kind = f.get("status") or "modified"
+        kept.append(f"--- {f['filename']}{prev} [{kind}]\n{f.get('patch', '[ingen patch]')}")
     return "\n".join(kept), skipped
 
 
@@ -383,15 +385,6 @@ def main():
         model_reasons = [err] if err else []
     reasons = blockers + reasons + list(hard2) + [x for x in model_reasons if x not in blockers]
 
-    seen, uniq = set(), []
-    for r in reasons:
-        if r and r not in seen:
-            seen.add(r)
-            uniq.append(r)
-    if not uniq:
-        uniq = {"BLOCKED": ["Blockerande fynd (detaljer saknas i sammanfattningen)."],
-                "NEEDS_REVIEW": ["Kan inte godkännas säkert (detaljer saknas i sammanfattningen)."]}.get(
-                    verdict, ["Inga hinder hittade."])
     disagree = bool(model and model["disagrees_with_other_reviewers"])
     codex = bool(c2["sensitive"]) or disagree
     codex_status, codex_failed = "nej", False
@@ -421,6 +414,19 @@ def main():
         moved, verdict = True, min(verdict, "NEEDS_REVIEW", key=ORDER.get)
         reasons.insert(0, "Head, bas eller PR-status ändrades igen precis före publicering. Kör gaten igen.")
         now = final
+    cap3, hard3 = ceiling(dict(c2, pr=final))
+    if ORDER[cap3] < ORDER[verdict]:
+        verdict = cap3
+    reasons += [x for x in hard3 if x not in reasons]
+    seen, uniq = set(), []
+    for r in reasons:
+        if r and r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    if not uniq:
+        uniq = {"BLOCKED": ["Blockerande fynd (detaljer saknas i sammanfattningen)."],
+                "NEEDS_REVIEW": ["Kan inte godkännas säkert (detaljer saknas i sammanfattningen)."]}.get(
+                    verdict, ["Inga hinder hittade."])
     checks = "röda" if c2["failed"] else "väntar" if c2["pending"] else "gröna" if c2["nchecks"] else "saknas"
     if c2["sha"] != now["head"]["sha"]:
         checks += f" (för `{c2['sha'][:7]}`)"
