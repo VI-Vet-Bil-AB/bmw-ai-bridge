@@ -1285,6 +1285,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
         assert odx_res.get("vcm_diag_addr"), f"Expected vcm_diag_addr for {ser}, got {odx_res}"
 
     # 3. ISTA+ Technical Media Exporter: export_media=True on SVG wiring diagram + real stream asset from streamdataprimitive_OTHER!
+    _require_installed(cfg.paths.ista_sqlitedbs)
     kb = IstaKnowledgeBase(cfg)
     try:
         comp = kb.lookup_component("A258", model_filter="F48", limit=3)
@@ -1302,6 +1303,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
 
     # 4. Automatic USB K+DCAN (EdiabasLib) Worker Routing + COM port discovery!
     assert isinstance(list_com_ports(), list)
+    _require_installed(cfg.workers.ista_dotnet_exe)
     ista_cli = IstaDotNetClient(cfg)
     try:
         dcan_meta = ista_cli.dcan_info()
@@ -3100,6 +3102,7 @@ def test_grok_csharp_java_python_deep_security_regressions(cfg, tmp_path, monkey
         assert ext_j["state"] == "present" and "E-Sys(java.exe)" in ext_j["processes"]
 
         # 3d. start_batch_server kills orphan PID on readiness timeout
+        _require_installed(cfg.paths.esys_bat)
         killed_orphan: list[int] = []
         monkeypatch.setattr("bmw_ai_bridge.clients.esys_client._kill_process_tree", lambda pid: killed_orphan.append(pid))
         class _OrphanPopen:
@@ -3407,6 +3410,7 @@ def test_deep_audit_all_waves_regressions(cfg, tmp_path, monkeypatch):
         '<ncd>&xxe;</ncd>',
         encoding="utf-8",
     )
+    _require_installed(cfg.workers.esys_java_classes / "EsysPsdzWorker.class")
     esys_java = EsysJavaWorkerClient(cfg)
     try:
         r_xxe = esys_java.call("decode_fa_fp", {"fa_file": str(xxe_fa)}, timeout_s=30.0)
@@ -4941,6 +4945,9 @@ def test_ai_ergonomics_compact_payloads_and_clean_snippets(cfg, tmp_path, monkey
         mcp = create_server(orchestrator=orch)
         tools = mcp._tool_manager._tools
 
+        doc_c = json.loads(tools["bridge_doctor"].fn(compact=True))
+        assert "checks_ok" in doc_c and "checks" not in doc_c, doc_c
+
         fa_p = tmp_path / "fa_erg.xml"
         fa_p.write_text('<faList><header vinLong="WBXHT3C30G5E48324"/><standardFA series="F048" typeKey="HT33"/></faList>', encoding="utf-8")
         gen_c = json.loads(tools["esys_cafd_inspect_search"].fn(mode="generate_ncd", caf_id="cafd_000017be.caf.085_010_117", fa_xml_path=str(fa_p)))
@@ -4973,8 +4980,7 @@ def test_ai_ergonomics_compact_payloads_and_clean_snippets(cfg, tmp_path, monkey
 
         # Last: a healthy doctor needs the real BMW stack, the checks above do not.
         _require_installed(*_bmw_stack(cfg))
-        doc_c = json.loads(tools["bridge_doctor"].fn(compact=True))
-        assert doc_c["ok"] is True and "checks_ok" in doc_c and "checks" not in doc_c, doc_c
+        assert doc_c["ok"] is True, doc_c
     finally:
         orch.close()
 
