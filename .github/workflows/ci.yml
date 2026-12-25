@@ -41,14 +41,9 @@ jobs:
       - run: mypy --platform win32 src
 
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    # shortcut: advisory; most of tests/test_bridge.py needs installed ISTA/E-Sys and the compiled workers,
-    # which hosted runners cannot have. Make windows-latest required once those tests skip cleanly without them.
-    continue-on-error: true
+    # Windows-only product (winreg, ISTA/E-Sys). Tests that need the installed BMW stack or a compiled worker skip with a reason.
+    name: test (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +54,7 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install -e ".[dev]"
       - run: python -c "import shutil; shutil.copyfile('config/bridge.example.toml', 'config/bridge.toml')"
-      - run: python -m pytest -q --ignore=tests/test_invariant_matrix.py
+      - run: python -m pytest -q -rs --ignore=tests/test_invariant_matrix.py
 
   safety-invariants:
     runs-on: windows-latest

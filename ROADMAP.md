@@ -37,8 +37,8 @@ Last reviewed: 2026-12-18.
 
 ### R-5 Make the Windows test job required
 - Area: `tests`, `ci` · Risk: `risk:low`
-- `tests/test_bridge.py` fails on hosted runners because they have no ISTA/E-Sys or compiled workers, so the `test` matrix is advisory.
-- Done when: those tests skip cleanly without BMW software and `test (windows-latest)` is a required check.
+- `tests/test_bridge.py` now skips the tests that need ISTA/E-Sys or compiled workers on hosted runners, and `test (windows-latest)` is no longer `continue-on-error`.
+- Done when: `test (windows-latest)` is a required check in the `main` ruleset (owner decision).
 
 ## Waiting
 
