@@ -69,6 +69,23 @@ def cfg(tmp_path):
     return c
 
 
+def _require_installed(*paths: Path) -> None:
+    """Skip when the installed BMW stack (ISTA+, E-Sys, EDIABAS) or a compiled worker is absent, e.g. on hosted CI runners."""
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        pytest.skip("BMW stack not installed or worker not built: missing " + ", ".join(missing))
+
+
+def _bmw_stack(cfg) -> tuple[Path, ...]:
+    """Paths that only exist on a workshop PC with ISTA+, E-Sys and both workers built (what the doctor reports on)."""
+    return (
+        cfg.paths.esys_bat,
+        cfg.paths.ista_release_bin / "ISTAGUI.exe",
+        cfg.workers.ista_dotnet_exe,
+        cfg.workers.esys_java_classes / "EsysPsdzWorker.class",
+    )
+
+
 def _sample_f48_fa_xml(path: Path, *, vin: str = "WBXHT3C30G5E48324", type_key: str = "HT33", time_criteria: str = "0316") -> Path:
     path.write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -273,6 +290,7 @@ def test_tool_level_safety_guards_plan_hash_and_ta_classifier(cfg, tmp_path):
     assert classify_test_automation_config(corrupt_ta)[:2] == ("flash", True)
 
     # 2. esys_tal_execute MUST require confirm_plan_hash on dry_run=False
+    _require_installed(cfg.paths.esys_bat)
     fake_tal = tmp_path / "TAL.xml"
     fake_tal.write_text("<tal/>", encoding="utf-8")
     dry_res = json.loads(tools["esys_tal_execute"].fn(
@@ -377,6 +395,7 @@ def test_wave2_safety_helpers_and_presets_regressions(cfg, tmp_path):
     assert r_code_inj["ok"] is False and r_code_inj["blocked_by_safety"] is True
 
     # 8. Plan hash MUST be registered via dry_run=True and binds allow_bl_update!
+    _require_installed(cfg.paths.esys_bat)
     fake_tal = tmp_path / "TAL2.xml"
     fake_tal.write_text("<tal/>", encoding="utf-8")
     dry_tal = json.loads(tools["esys_tal_execute"].fn(
@@ -493,6 +512,7 @@ def test_esys_client_specs_url_norm_and_xsd_validation(cfg, tmp_path):
     assert "CONNECTION =" not in exec_srv.read_text(encoding="utf-8")
 
     # Official E-Sys talfilter.xsd validation
+    _require_installed(cfg.paths.esys_bat)
     xsd = cfg.paths.esys_home / "doc" / "xsd" / "psdz" / "talfilter.xsd"
     assert xsd.exists()
     f1 = client.build_tal_filter_xml(exclude_ecus_hex=["0x12"], out_path=tmp_path / "f1.xml")
@@ -516,11 +536,13 @@ def test_esys_client_specs_url_norm_and_xsd_validation(cfg, tmp_path):
 
 
 def test_cli_mutually_exclusive_and_doctor_exit(capsys):
+    with pytest.raises(SystemExit):
+        cli_main(["setup", "--enable-programming", "--disable-programming"])
+    capsys.readouterr()
+    _require_installed(*_bmw_stack(load_config()))
     rc = cli_main(["doctor"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0 and out["healthy"] is True and out["ready_full"] is True
-    with pytest.raises(SystemExit):
-        cli_main(["setup", "--enable-programming", "--disable-programming"])
 
 
 # =============================================================================
@@ -528,6 +550,7 @@ def test_cli_mutually_exclusive_and_doctor_exit(capsys):
 # =============================================================================
 
 def test_esys_java_worker_live_patch_ncd_diff_kis_and_fa_edit(cfg, tmp_path):
+    _require_installed(cfg.workers.esys_java_classes / "EsysPsdzWorker.class")
     mcp = create_server(cfg)
     tools = mcp._tool_manager._tools
 
@@ -645,6 +668,7 @@ def test_ista_offline_kb_torques_component_svg_fluids_and_vin(cfg):
         vin_info = kb.decode_vin_offline("WBXHT3C30G5E48324")
         assert vin_info["ok"] is True and vin_info["type_code_hint"] == "HT3C"
         assert vin_info["model_year"] == 2016 and vin_info["check_digit_valid"] is True
+        _require_installed(cfg.paths.ista_sqlitedbs)
         assert kb.health()["ok"] is True
 
         # Real AZD torque extraction
@@ -692,6 +716,7 @@ def test_ista_offline_kb_torques_component_svg_fluids_and_vin(cfg):
 
 def test_ista_dotnet_worker_all_43_procedures_best2_tool32_enet_and_ta(cfg, tmp_path):
     ecu_dir = cfg.paths.ediabas_ecu
+    _require_installed(ecu_dir, cfg.workers.ista_dotnet_exe)
     for prg in F48_UKL2_PRGS:
         assert (ecu_dir / f"{prg}.prg").exists(), f"Missing F48 .prg: {prg}.prg"
     for grp in F48_UKL2_GROUPS:
@@ -861,6 +886,7 @@ def test_wave3_universal_bmw_platforms_and_security_regressions(cfg, tmp_path):
     assert r_bk_bad["ok"] is False
 
     # 6. TOCTOU content-bound plan_hash + one-shot consume=True
+    _require_installed(cfg.paths.esys_bat)
     tal_file = tmp_path / "TAL_toctou.xml"
     tal_file.write_text("<tal><line id='1'/></tal>", encoding="utf-8")
     dry_t = json.loads(tools["esys_tal_execute"].fn(
@@ -966,6 +992,7 @@ def test_python_java_and_dotnet_command_contracts_100_percent():
 
 
 def test_doctor_runs_cleanly(cfg):
+    _require_installed(*_bmw_stack(cfg))
     doc = run_doctor(cfg)
     assert doc["healthy"] is True and doc["ready_full"] is True
     psdz_check = next(c for c in doc["checks"] if c["name"] == "psdzdata")
@@ -1007,6 +1034,7 @@ def test_wave4_p1_p2_security_hardening_and_worker_guard(cfg, tmp_path):
     assert 'setProperty("PlantID", "1234")' not in java_src
 
     # 2. P1: Trusted live telemetry interlock rejects spoofed caller voltage_v/rpm on live writes!
+    _require_installed(cfg.paths.esys_bat)
     mcp_strict = create_server(cfg)
     tools_s = mcp_strict._tool_manager._tools
     fake_tal = tmp_path / "TAL_strict.xml"
@@ -1219,6 +1247,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
     tools = mcp._tool_manager._tools
 
     # 1. Native PSdZ FDL XML patcher (Coding 1 & 2/3): factory NCD -> patch_fdl -> diff_ncd confirms exact 1-function change!
+    _require_installed(cfg.workers.esys_java_classes / "EsysPsdzWorker.class")
     fa_in = _sample_f48_fa_xml(tmp_path / "FaWave5.xml", type_key="HT33")
     gen_res = json.loads(tools["esys_cafd_inspect_search"].fn(
         mode="generate_ncd", caf_id="cafd_000017be.caf.085_010_028", fa_xml_path=str(fa_in),
@@ -1256,6 +1285,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
         assert odx_res.get("vcm_diag_addr"), f"Expected vcm_diag_addr for {ser}, got {odx_res}"
 
     # 3. ISTA+ Technical Media Exporter: export_media=True on SVG wiring diagram + real stream asset from streamdataprimitive_OTHER!
+    _require_installed(cfg.paths.ista_sqlitedbs)
     kb = IstaKnowledgeBase(cfg)
     try:
         comp = kb.lookup_component("A258", model_filter="F48", limit=3)
@@ -1273,6 +1303,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
 
     # 4. Automatic USB K+DCAN (EdiabasLib) Worker Routing + COM port discovery!
     assert isinstance(list_com_ports(), list)
+    _require_installed(cfg.workers.ista_dotnet_exe)
     ista_cli = IstaDotNetClient(cfg)
     try:
         dcan_meta = ista_cli.dcan_info()
@@ -1287,6 +1318,7 @@ def test_wave5_final_100pct_features(cfg, tmp_path):
             assert ista_cli._proc.pid != ista_cli._dcan_proc.pid
 
         # 5. Verify EVERY new Diesel DDE, ZF 8HP, EV HV (SME), Air Suspension (EHC), RDC & ACSM preset against REAL .prg files on disk!
+        _require_installed(cfg.paths.ediabas_ecu)
         for preset_name in (
             "universal_diesel_dde", "universal_zf8hp_trans",
             "universal_ev_hv_deep", "universal_ev_hv_gen5", "universal_air_suspension_rdc",
@@ -1374,6 +1406,7 @@ def test_unified_orchestrator_and_complete_plan_authorization(cfg, tmp_path):
         assert clr_tamper["ok"] is False and clr_tamper["error_code"] == "ERR_PLAN_HASH_MISMATCH"
 
         # 3. Complete parameter-drift & TOCTOU file-tampering protection via ExecutionOrchestrator!
+        _require_installed(cfg.paths.esys_bat)
         tal_f = tmp_path / "TAL_orch.xml"
         tal_f.write_text("<tal version='1'/>", encoding="utf-8")
         tal_dry = json.loads(tools["esys_tal_execute"].fn(
@@ -1646,6 +1679,7 @@ def test_redteam_audit_fixes_p0_p1_p2(cfg, tmp_path):
         assert adv_comma_live["ok"] is False and adv_comma_live["error_code"] == "ERR_SAFETY_BLOCKED"
 
         # 8d. P1: esys_tal_execute hashes path_ncd directory contents (TOCTOU inside NCD directory detected!)
+        _require_installed(cfg.paths.esys_bat)
         ncd_dir = tmp_path / "ncd_dir"
         ncd_dir.mkdir()
         (ncd_dir / "ecu.ncd").write_text("NCD_V1", encoding="utf-8")
@@ -1921,6 +1955,7 @@ def test_external_audit_findings_regressions(cfg, tmp_path, monkeypatch):
         assert is_ediabas_job_mutating(j) is True, j
     for j in ("STATUS_LESEN", "FS_LESEN", "IDENT", "SVK_LESEN", "STATUS_CODIERDATEN_TMS_BLOCK_LESEN", "IDENT_FUNKTIONAL"):
         assert is_ediabas_job_mutating(j) is False, j
+    _require_installed(cfg.workers.ista_dotnet_exe)
     cli = IstaDotNetClient(cfg)
     try:
         blk = cli.call("ediabas_job", {"sgbd": "bdc", "job": "STATUS_APPLY_PATCH"})
@@ -2103,6 +2138,7 @@ def test_second_audit_critical_regressions(cfg, tmp_path, monkeypatch):
         assert is_ediabas_job_mutating(good_job) is False, f"Should be read-only: {good_job}"
 
     # Verify C# WorkerSafetyGuard matches exact allowlist (blocks STATUS_ERSTELLEN!)
+    _require_installed(cfg.workers.ista_dotnet_exe)
     cli = IstaDotNetClient(cfg)
     try:
         blk = cli.call("ediabas_job", {"sgbd": "bdc", "job": "STATUS_ERSTELLEN"})
@@ -2769,6 +2805,10 @@ def test_grok_followup_regressions(cfg, tmp_path, monkeypatch):
         child.wait(timeout=10)
 
     # 2. start_batch_server MUST NOT treat exit_code 1/2/5/6 as ready=True!
+    # Popen and run_batch are faked below; start_batch_server only needs E-Sys.bat to exist, so stub it instead of needing E-Sys.
+    cfg.paths.esys_home = tmp_path / "esys_stub"
+    cfg.paths.esys_home.mkdir()
+    cfg.paths.esys_bat.touch()
     esys = EsysClient(cfg)
     class _FakeStartPopen:
         pid = 9999
@@ -2982,6 +3022,7 @@ def test_grok_csharp_java_python_deep_security_regressions(cfg, tmp_path, monkey
     assert is_dme_sgbd(fullwidth_dme) is True
 
     # 2. C# worker checks (real BmwIstaBridge.exe!)
+    _require_installed(cfg.workers.ista_dotnet_exe)
     cli = IstaDotNetClient(cfg)
     try:
         # 2a. P0: ArrayList JSON traversal — WaitAction at root + CodingAction inside VehiclesActions[].Actions[] MUST BE BLOCKED!
@@ -3062,6 +3103,7 @@ def test_grok_csharp_java_python_deep_security_regressions(cfg, tmp_path, monkey
         assert ext_j["state"] == "present" and "E-Sys(java.exe)" in ext_j["processes"]
 
         # 3d. start_batch_server kills orphan PID on readiness timeout
+        _require_installed(cfg.paths.esys_bat)
         killed_orphan: list[int] = []
         monkeypatch.setattr("bmw_ai_bridge.clients.esys_client._kill_process_tree", lambda pid: killed_orphan.append(pid))
         class _OrphanPopen:
@@ -3140,6 +3182,7 @@ def test_deep_audit_all_waves_regressions(cfg, tmp_path, monkeypatch):
     risk_safe, _, _ = classify_test_automation_config(ta_safe_bom)
     assert risk_safe == "read"
 
+    _require_installed(cfg.workers.ista_dotnet_exe)
     cli = IstaDotNetClient(cfg)
     try:
         for name, payload in ta_cases_blocked.items():
@@ -3368,6 +3411,7 @@ def test_deep_audit_all_waves_regressions(cfg, tmp_path, monkeypatch):
         '<ncd>&xxe;</ncd>',
         encoding="utf-8",
     )
+    _require_installed(cfg.workers.esys_java_classes / "EsysPsdzWorker.class")
     esys_java = EsysJavaWorkerClient(cfg)
     try:
         r_xxe = esys_java.call("decode_fa_fp", {"fa_file": str(xxe_fa)}, timeout_s=30.0)
@@ -4075,6 +4119,7 @@ def test_esys_xml_cheatsheets_parser_and_live_trimmed_cafd_patch(cfg, tmp_path):
     tools = mcp._tool_manager._tools
     real_caf = "cafd_000017be.caf.085_010_028"
 
+    _require_installed(cfg.workers.esys_java_classes / "EsysPsdzWorker.class")
     inspect_res = json.loads(tools["esys_cafd_inspect_search"].fn(
         mode="inspect", caf_id=real_caf, did_filter="3000", limit=25,
     ))
@@ -4902,7 +4947,7 @@ def test_ai_ergonomics_compact_payloads_and_clean_snippets(cfg, tmp_path, monkey
         tools = mcp._tool_manager._tools
 
         doc_c = json.loads(tools["bridge_doctor"].fn(compact=True))
-        assert doc_c["ok"] is True and "checks_ok" in doc_c and "checks" not in doc_c, doc_c
+        assert "checks_ok" in doc_c and "checks" not in doc_c, doc_c
 
         fa_p = tmp_path / "fa_erg.xml"
         fa_p.write_text('<faList><header vinLong="WBXHT3C30G5E48324"/><standardFA series="F048" typeKey="HT33"/></faList>', encoding="utf-8")
@@ -4933,6 +4978,10 @@ def test_ai_ergonomics_compact_payloads_and_clean_snippets(cfg, tmp_path, monkey
             fake_diff = {"ok": True, "diff_groups": [{"did_hex": "0x3023", "group_name": ".", "diff_functions": []}]}
             prod_ocm.enrich_diff_result("cafd_000017be.caf.085_010_117", fake_diff)
             assert fake_diff["diff_groups"][0]["group_name"] != ".", fake_diff
+
+        # Last: a healthy doctor needs the real BMW stack, the checks above do not.
+        _require_installed(*_bmw_stack(cfg))
+        assert doc_c["ok"] is True, doc_c
     finally:
         orch.close()
 
@@ -6693,7 +6742,12 @@ def test_wave15_audit_22_findings_regressions(cfg, tmp_path, monkeypatch):
         orch.arbiter.set_esys_server_connection(False)
 
         # #10 [P2] Concurrent start_batch_server is serialized -> only 1 Popen!
-        cli_par = type(orch.esys_cli)(cfg_l)
+        # Popen and run_batch are faked; start_batch_server only needs E-Sys.bat to exist, so stub it instead of needing E-Sys.
+        cfg_srv = copy.deepcopy(cfg_l)
+        cfg_srv.paths.esys_home = tmp_path / "esys_stub"
+        cfg_srv.paths.esys_home.mkdir()
+        cfg_srv.paths.esys_bat.touch()
+        cli_par = type(orch.esys_cli)(cfg_srv)
         popen_count = 0
         started_flag = {"up": False}
 
@@ -8828,6 +8882,7 @@ def test_final_pre_hil_9agent_p0_p1_regressions(cfg, tmp_path, monkeypatch):
     assert is_dme_sgbd("x_zes") is True
 
     # 3. P1-17: C# BuildTestAutomationConfig defaults DefaultResponse to false (fail-closed)
+    _require_installed(cfg.workers.ista_dotnet_exe)
     ista_cli = IstaDotNetClient(cfg)
     try:
         ta_out = tmp_path / "ta_abl_default.json"
