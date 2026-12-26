@@ -364,7 +364,6 @@ def main():
         hard2 = list(hard2) + ["Granskningsunderlaget var ofullständigt (avklippt diff eller nyckelfil)."]
     head_moved = c2["sha"] != c["sha"] or now["head"]["sha"] != c["sha"]
     base_moved = (now.get("base") or {}).get("sha") != (c["pr"].get("base") or {}).get("sha")
-    pr_changed = bool(now.get("draft")) != bool(c["pr"].get("draft")) or now.get("state") != c["pr"].get("state")
     if moved:
         if head_moved or base_moved:
             reasons.append("Head eller bas flyttades under granskningen. Kör gaten igen.")
