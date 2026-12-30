@@ -1457,10 +1457,12 @@ class VehicleBusArbiter:
             publisher = str(data["publisher"])
             data["seq"], data["generation"], pid = int(data["seq"]), int(data["generation"]), int(data["pid"])
             now_mono = time.monotonic()
-            published_mono = float(data["published_mono"])
+            published_mono, published_at = float(data["published_mono"]), float(data["published_at"])
+            if not (math.isfinite(published_mono) and math.isfinite(published_at)):
+                return "unreadable", {}
             mono_elapsed = now_mono - published_mono
             # The larger of the two clocks, so a reading is never shown as younger than it is
-            elapsed = max(0.0, mono_elapsed, time.time() - float(data["published_at"]))
+            elapsed = max(0.0, mono_elapsed, time.time() - published_at)
             data["vehicle"] = _import_context(data["vehicle"], shift=now_mono - elapsed - published_mono, now_mono=now_mono)
         except FileNotFoundError:
             return "missing", {}
@@ -1525,10 +1527,10 @@ class VehicleBusArbiter:
         for keys in _CTX_READINGS:
             ours_mono = self._last_vehicle.get(keys[1])
             theirs_mono = incoming.get(keys[1])
-            if theirs_mono is None:
-                keep_ours = ours_mono is not None and ours_mono != imported_before.get(keys[1])
-            else:
-                keep_ours = ours_mono is not None and ours_mono > theirs_mono
+            # Two server readings are never compared: their converted ages differ by clock jitter, and the
+            # latest publication is the newer one.
+            measured_here = ours_mono is not None and ours_mono != imported_before.get(keys[1])
+            keep_ours = measured_here and (theirs_mono is None or ours_mono > theirs_mono)
             source = self._last_vehicle if keep_ours else incoming
             for key in keys:
                 merged.pop(key, None)

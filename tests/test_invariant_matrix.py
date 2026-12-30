@@ -3934,6 +3934,8 @@ def test_vehicle_context_follows_mcp_server(tmp_path: Path) -> None:
     gen = ui.record_vehicle_context(vin=_CTX_VIN_2, voltage_v=12.4, expect_generation=st["vehicle_context_generation"])
     assert gen == st["vehicle_context_generation"]
     mcp.record_vehicle_context(vin=_CTX_VIN_2, voltage_v=13.9, voltage_measured_mono=before, rpm=700.0)
+    # Clock jitter (Windows ticks are ~16 ms) must not let an older server reading beat a newer one
+    _edit_shared_context(mcp.vehicle_context_file, published_at=time.time() - 0.5)
     lv = ui.last_vehicle()
     assert (lv["voltage_v"], lv["rpm"]) == (12.4, 700.0) and ui.vehicle_context_generation() == gen, lv
     # What the server drops goes; what only the cockpit measured stays, with its own age
@@ -4009,6 +4011,15 @@ def test_malformed_shared_reading_is_missing_not_zero(tmp_path: Path, bad: Any) 
     _edit_shared_context(mcp.vehicle_context_file, vehicle={**vehicle, "voltage_v": bad, "rpm": bad, "vehicle_speed_kmh": bad})
     lv = ui.last_vehicle()
     assert lv["vin"] == _CTX_VIN_1 and not {"voltage_v", "rpm", "vehicle_speed_kmh"} & set(lv), lv
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("key", ["published_mono", "published_at"])
+def test_non_finite_publish_time_is_unknown_vehicle(tmp_path: Path, key: str, bad: float) -> None:
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
+    _edit_shared_context(mcp.vehicle_context_file, **{key: bad})
+    assert ui.last_vehicle() == {} and ui.shared_vehicle_unknown()
 
 
 def test_failed_publish_does_not_undo_another_servers_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
