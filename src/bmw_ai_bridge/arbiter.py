@@ -18,6 +18,20 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Literal
 
 BusOwner = Literal["none", "esys", "ista_operation", "ediabas"]
+# How an arbiter takes part in the shared vehicle context file (see VehicleBusArbiter).
+ContextSharing = Literal["off", "publish", "follow"]
+
+_CTX_SCHEMA = 1
+_CTX_LIVENESS_CACHE_S = 1.5
+# How long a context is trusted when the OS cannot tell whether the process that published it still runs.
+_CTX_UNVERIFIED_MAX_AGE_S = 300.0
+# Per reading: value key, timestamp key, source key.
+_CTX_READINGS = (
+    ("voltage_v", "voltage_updated_mono", "voltage_source"),
+    ("rpm", "rpm_updated_mono", "rpm_source"),
+    ("vehicle_speed_kmh", "speed_updated_mono", "speed_source"),
+    ("gear_position", "gear_updated_mono", "gear_source"),
+)
 
 # External BMW desktop/CLI tools that can hold the same ENET/ICOM/D-CAN gateway simultaneously.
 # Note: BmwIstaBridge.exe is our own managed worker and is intentionally excluded.
@@ -202,6 +216,57 @@ def _default_state_file() -> Path:
     else:
         base = tempfile.gettempdir()
     return Path(base) / "bmw-ai-bridge" / "bus_state.json"
+
+
+def _iface_family(raw_if: str) -> str:
+    low = (raw_if or "").strip().lower()
+    if not low:
+        return ""
+    if low in ("dcan", "k+dcan", "std:obd", "obd", "kcan", "kdcan", "omitec", "serial"):
+        return "dcan"
+    if "icom" in low:
+        return "icom"
+    if low in ("enet", "ethernet", "doip"):
+        return "enet"
+    return low
+
+
+def _context_identity(ctx: dict[str, Any]) -> tuple[str, str, str]:
+    """VIN, target and transport family of a vehicle context ("" where unknown)."""
+    return (
+        str(ctx.get("vin") or "").upper(),
+        str(ctx.get("target_ip") or "").strip(),
+        _iface_family(str(ctx.get("interface") or "")),
+    )
+
+
+def _import_context(vehicle: dict[str, Any], *, shift: float, published_mono: float) -> dict[str, Any]:
+    """Copies a published vehicle context with its timestamps moved to this process's clock.
+
+    A reading without a valid value and timestamp is left out, so it is shown as missing, never as 0.
+    A timestamp later than the publication itself is not valid.
+    """
+    out = dict(vehicle)
+
+    def _number(raw: Any) -> float | None:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        val = float(raw)
+        return val if math.isfinite(val) else None
+
+    for value_key, mono_key, source_key in _CTX_READINGS:
+        measured = _number(out.get(mono_key))
+        value = out.get(value_key)
+        valid = bool(value) and isinstance(value, str) if value_key == "gear_position" else _number(value) is not None
+        if measured is None or measured > published_mono or not valid:
+            for key in (value_key, mono_key, source_key):
+                out.pop(key, None)
+        else:
+            out[mono_key] = measured + shift
+    updated = _number(out.pop("updated_mono", None))
+    if updated is not None and updated <= published_mono:
+        out["updated_mono"] = updated + shift
+    return out
 
 
 def _get_current_user_sid() -> str:
@@ -1025,6 +1090,10 @@ class VehicleBusArbiter:
     concurrent MCP server processes from colliding on the same vehicle gateway.
     Uses a Windows Named Mutex (or POSIX flock) plus a shared state file for
     persistent E-Sys Batch Server sessions and unresolved timed-out operations.
+
+    The vehicle context goes one way, from the MCP server to the cockpit, through a file of its own next
+    to the bus state file: ``context_sharing="publish"`` writes it and never reads it, ``"follow"`` reads
+    it and never writes it. (A retry after a failed publish reads only who published last.) Telemetry seen by the cockpit can therefore never reach a write gate.
     """
 
     def __init__(
@@ -1032,6 +1101,7 @@ class VehicleBusArbiter:
         *,
         mutex_name: str | None = None,
         state_file: Path | None = None,
+        context_sharing: ContextSharing = "off",
     ) -> None:
         self._lock = threading.RLock()
         self._lease: BusLease | None = None
@@ -1056,6 +1126,21 @@ class VehicleBusArbiter:
             self._mutex_name,
             lock_path=self._state_file.with_suffix(".lock"),
         )
+        self._context_sharing: ContextSharing = context_sharing
+        self._context_file = self._state_file.with_suffix(".vehicle_context.json")
+        # Publisher side
+        self._ctx_publisher_id: str = secrets.token_hex(8)
+        self._ctx_publish_seq: int = 0
+        self._ctx_publish_error: str = ""
+        self._ctx_attempt_mono: float = 0.0  # When the last publish was attempted
+        self._ctx_publisher_created: int | None = (
+            _get_process_creation_time(os.getpid()) if context_sharing == "publish" else None
+        )
+        # Follower side: the last file state acted on, and the publisher context it belonged to
+        self._shared_ctx_token: tuple[Any, ...] | None = None
+        self._shared_ctx_key: tuple[str, int] | None = None
+        self._shared_ctx_measured: dict[str, float] = {}
+        self._ctx_liveness: tuple[str, float, bool | None] | None = None
         self._sync_from_disk()
 
     def _make_abandoned_latch(self, *, vin: str = "", reason: str = "") -> dict[str, Any]:
@@ -1281,6 +1366,199 @@ class VehicleBusArbiter:
         with self._lock:
             self._last_vehicle.clear()
             self._vehicle_ctx_gen += 1
+            self._publish_vehicle_context()
+
+    def _superseded_by_another_server(self) -> bool:
+        """True when the file holds another MCP server's publication made after this one's failed attempt.
+
+        The monotonic clock is shared by all processes on the machine. OSError if unreadable right now.
+        """
+        try:
+            data = json.loads(self._context_file.read_text(encoding="utf-8"))
+            published = float(data["published_mono"])
+            other = data["publisher"] != self._ctx_publisher_id
+        except (FileNotFoundError, ValueError, KeyError, TypeError, OverflowError, RecursionError, MemoryError):
+            return False  # No valid publication
+        return other and self._ctx_attempt_mono < published <= time.monotonic()
+
+    def _publish_vehicle_context(self) -> None:
+        """Publishes the vehicle context for the cockpit process. Caller holds the lock.
+
+        A failure never stops the caller: the old file is removed or emptied if possible, so the cockpit shows an
+        unknown vehicle rather than the previous one, and the publish is retried on the next arbiter use.
+        If another MCP server published meanwhile, its file is left alone.
+        """
+        if self._context_sharing != "publish":
+            return
+        tmp = self._context_file.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        self._ctx_publish_seq += 1
+        self._ctx_attempt_mono = time.monotonic()
+        try:
+            self._context_file.parent.mkdir(parents=True, exist_ok=True)
+            if not self._acl_applied:
+                _ensure_shared_state_dir_acl(self._context_file.parent)
+                self._acl_applied = True
+            payload = {
+                "schema": _CTX_SCHEMA,
+                "publisher": self._ctx_publisher_id,
+                "pid": os.getpid(),
+                "pid_creation_time": self._ctx_publisher_created,
+                "process_name": Path(sys.executable or "").name,
+                "seq": self._ctx_publish_seq,
+                "generation": self._vehicle_ctx_gen,
+                "published_mono": time.monotonic(),
+                "published_at": time.time(),
+                "vehicle": self._last_vehicle,
+            }
+            tmp.write_text(json.dumps(payload, allow_nan=False, default=str), encoding="utf-8")
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, self._context_file)
+                    break
+                except PermissionError:
+                    # Windows: the cockpit has the file open for reading right now
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.03 * (attempt + 1))
+            self._ctx_publish_error = ""
+        except Exception as e:  # noqa: BLE001
+            self._ctx_publish_error = (
+                f"Failed to publish vehicle context to '{self._context_file}' ({type(e).__name__}: {e})."
+            )
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                if self._superseded_by_another_server():
+                    self._ctx_publish_error = ""
+                    return
+            except OSError:
+                return  # Whose file it is cannot be told: leave it, the next retry looks again
+            try:
+                self._context_file.unlink(missing_ok=True)
+            except OSError:
+                # Another program holds the file without allowing deletion: empty it, which reads as unknown.
+                try:
+                    self._context_file.write_bytes(b"")
+                except OSError:
+                    pass
+
+    def _retry_vehicle_context_publish(self) -> None:
+        """Retries a failed publish. Caller holds the lock.
+
+        Skipped when another MCP server has published since the failure: the cockpit follows the vehicle
+        connected last. Only the publication's origin is read here, never its vehicle data.
+        """
+        if not self._ctx_publish_error:
+            return
+        try:
+            superseded = self._superseded_by_another_server()
+        except OSError:
+            return  # Unreadable right now, possibly another server's publication: try again on the next use
+        if superseded:
+            self._ctx_publish_error = ""
+        else:
+            self._publish_vehicle_context()
+
+    def _read_shared_context(self) -> tuple[str, dict[str, Any]]:
+        """Reads the published context: ("missing" | "unreadable" | "ended" | "live", payload)."""
+        try:
+            text = ""
+            for attempt in range(5):
+                try:
+                    text = self._context_file.read_text(encoding="utf-8")
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+            data = json.loads(text)
+            if data["schema"] != _CTX_SCHEMA or not isinstance(data["vehicle"], dict):
+                return "unreadable", {}
+            publisher = str(data["publisher"])
+            data["seq"], data["generation"], pid = int(data["seq"]), int(data["generation"]), int(data["pid"])
+            now_mono = time.monotonic()
+            published_mono, published_at = float(data["published_mono"]), float(data["published_at"])
+            if not (math.isfinite(published_mono) and math.isfinite(published_at)):
+                return "unreadable", {}
+            mono_elapsed = now_mono - published_mono
+            # The larger of the two clocks, so a reading is never shown as younger than it is
+            elapsed = max(0.0, mono_elapsed, time.time() - published_at)
+            data["vehicle"] = _import_context(data["vehicle"], shift=now_mono - elapsed - published_mono, published_mono=published_mono)
+        except FileNotFoundError:
+            return "missing", {}
+        except Exception:  # noqa: BLE001
+            return "unreadable", {}
+        if mono_elapsed < -1.0:
+            return "ended", data  # The monotonic clock restarted: published before the last reboot
+        cached = self._ctx_liveness
+        if cached is None or cached[0] != publisher or (now_mono - cached[1]) >= _CTX_LIVENESS_CACHE_S:
+            raw_created = data.get("pid_creation_time")
+            created = raw_created if isinstance(raw_created, int) else None
+            alive = _is_pid_alive(pid, str(data.get("process_name") or ""), expected_creation_time=created)
+            if alive is True and (created is None or _get_process_creation_time(pid) != created):
+                alive = None  # Matched on PID and image name only, which another process may have taken over
+            cached = (publisher, time.monotonic(), alive)  # From its completion: a slow check is not repeated at once
+            self._ctx_liveness = cached
+        if cached[2] is False or (cached[2] is None and elapsed > _CTX_UNVERIFIED_MAX_AGE_S):
+            return "ended", data
+        return "live", data
+
+    def _sync_shared_context(self) -> None:
+        """Follows the MCP server's vehicle context. Caller holds the lock.
+
+        Each publication is acted on once; after it, this process's own readings apply until the next one.
+        When the publisher is gone or its file disappears, the vehicle is unknown until read again.
+        """
+        if self._context_sharing != "follow":
+            return
+        state, data = self._read_shared_context()
+        if state == "missing" and self._shared_ctx_token is None:
+            return  # No MCP server has published anything
+        token = (state, data.get("publisher"), data.get("seq"))
+        if token == self._shared_ctx_token:
+            # While the file cannot be read, another vehicle may have been connected: stay unknown.
+            if state == "unreadable" and self._last_vehicle:
+                self._last_vehicle.clear()
+                self._vehicle_ctx_gen += 1
+            return
+        self._shared_ctx_token = token
+        if state != "live":
+            self._shared_ctx_key = None
+            self._last_vehicle.clear()
+            self._vehicle_ctx_gen += 1
+            return
+
+        incoming: dict[str, Any] = data["vehicle"]
+        ctx_key = (str(data["publisher"]), int(data["generation"]))
+        same_vehicle = ctx_key == self._shared_ctx_key and all(
+            not theirs or theirs == ours
+            for theirs, ours in zip(_context_identity(incoming), _context_identity(self._last_vehicle), strict=True)
+        )
+        self._shared_ctx_key = ctx_key
+        imported_before = self._shared_ctx_measured
+        self._shared_ctx_measured = {keys[1]: incoming[keys[1]] for keys in _CTX_READINGS if keys[1] in incoming}
+        if not same_vehicle:
+            self._last_vehicle = incoming
+            self._vehicle_ctx_gen += 1
+            return
+        # Same vehicle, refreshed by the MCP server: the newest reading wins. A reading the server no longer
+        # has is dropped if it came from the server; one this process took itself stays, with its own age.
+        merged = {**self._last_vehicle, **incoming}
+        for keys in _CTX_READINGS:
+            ours_mono = self._last_vehicle.get(keys[1])
+            theirs_mono = incoming.get(keys[1])
+            # Two server readings are never compared: their converted ages differ by clock jitter, and the
+            # latest publication is the newer one.
+            measured_here = ours_mono is not None and ours_mono != imported_before.get(keys[1])
+            keep_ours = measured_here and (theirs_mono is None or ours_mono > theirs_mono)
+            source = self._last_vehicle if keep_ours else incoming
+            for key in keys:
+                merged.pop(key, None)
+                if key in source:
+                    merged[key] = source[key]
+        self._last_vehicle = merged
 
     def get_esys_server_session(self) -> dict[str, str]:
         with self._lock:
@@ -1846,9 +2124,18 @@ class VehicleBusArbiter:
     def state_file(self) -> Path:
         return self._state_file
 
+    @property
+    def context_sharing(self) -> ContextSharing:
+        return self._context_sharing
+
+    @property
+    def vehicle_context_file(self) -> Path:
+        return self._context_file
+
     def last_vehicle(self) -> dict[str, Any]:
         """Thread-safe snapshot of the last verified vehicle context (VIN, IP, telemetry)."""
         with self._lock:
+            self._sync_shared_context()
             return dict(self._last_vehicle)
 
     @property
@@ -1912,9 +2199,11 @@ class VehicleBusArbiter:
         return [str(p) for p in procs] if isinstance(procs, list) else []
 
     def status(self, *, check_external: bool = False) -> dict[str, object]:
-        now_mono = time.monotonic()
         with self._lock:
             self._sync_from_disk()
+            self._sync_shared_context()
+            self._retry_vehicle_context_publish()
+            now_mono = time.monotonic()
             lease = self._lease
             lv = dict(self._last_vehicle)
             v_ts = lv.get("voltage_updated_mono")
@@ -1971,6 +2260,7 @@ class VehicleBusArbiter:
                 "vin": lease.vin if lease else "",
                 "last_vehicle": lv,
                 "vehicle_context_generation": self._vehicle_ctx_gen,
+                **({"vehicle_context_publish_error": self._ctx_publish_error} if self._ctx_publish_error else {}),
             }
         if check_external:
             ext = self.external_bus_state()
@@ -1981,6 +2271,7 @@ class VehicleBusArbiter:
     def vehicle_context_generation(self) -> int:
         """Current vehicle context generation, without the cost of a full status()."""
         with self._lock:
+            self._sync_shared_context()
             return self._vehicle_ctx_gen
 
     def record_vehicle_context(
@@ -2019,24 +2310,13 @@ class VehicleBusArbiter:
         now_mono = time.monotonic()
         now_wall = time.time()
         with self._lock:
+            self._sync_shared_context()
             if expect_generation is not None and expect_generation != self._vehicle_ctx_gen:
                 return None
             clean_vin = (vin or "").strip().upper()
             prev_vin = str(self._last_vehicle.get("vin") or "").upper()
             prev_ip = str(self._last_vehicle.get("target_ip") or "").strip()
             new_ip = (target_ip or "").strip()
-
-            def _iface_family(raw_if: str) -> str:
-                low = (raw_if or "").strip().lower()
-                if not low:
-                    return ""
-                if low in ("dcan", "k+dcan", "std:obd", "obd", "kcan", "kdcan", "omitec", "serial"):
-                    return "dcan"
-                if "icom" in low:
-                    return "icom"
-                if low in ("enet", "ethernet", "doip"):
-                    return "enet"
-                return low
 
             prev_if_fam = _iface_family(str(self._last_vehicle.get("interface") or ""))
             new_if_fam = _iface_family(interface)
@@ -2062,13 +2342,9 @@ class VehicleBusArbiter:
                     # Same VIN on another (or a newly discovered) target or transport: readings from the previous
                     # connection are not carried over, so a value this update does not supply is unknown, never the
                     # old one. An omitted target_ip or interface keeps the current one and is not a change.
-                    for key in (
-                        "voltage_v", "voltage_updated_mono", "voltage_source",
-                        "rpm", "rpm_updated_mono", "rpm_source",
-                        "vehicle_speed_kmh", "speed_updated_mono", "speed_source",
-                        "gear_position", "gear_updated_mono", "gear_source",
-                    ):
-                        self._last_vehicle.pop(key, None)
+                    for keys in _CTX_READINGS:
+                        for key in keys:
+                            self._last_vehicle.pop(key, None)
 
                 def _valid_finite_num(val: float | None) -> float | None:
                     if val is None or isinstance(val, bool):
@@ -2148,13 +2424,10 @@ class VehicleBusArbiter:
                 self._last_vehicle["updated_mono"] = now_mono
                 self._last_vehicle["updated_at"] = now_wall
             finally:
-                identity_after = (
-                    str(self._last_vehicle.get("vin") or "").upper(),
-                    str(self._last_vehicle.get("target_ip") or "").strip(),
-                    _iface_family(str(self._last_vehicle.get("interface") or "")),
-                )
+                identity_after = _context_identity(self._last_vehicle)
                 if vehicle_changed or target_changed or identity_after != identity_before:
                     self._vehicle_ctx_gen += 1
+                self._publish_vehicle_context()
             return self._vehicle_ctx_gen
 
     def get_fresh_context(
@@ -2166,8 +2439,9 @@ class VehicleBusArbiter:
         rpm_max_age_s: float = 15.0,
     ) -> dict[str, Any]:
         """Return fresh cached vehicle context with independent voltage/RPM/speed TTL and strict VIN binding."""
-        now_mono = time.monotonic()
         with self._lock:
+            self._sync_shared_context()
+            now_mono = time.monotonic()  # After the sync, which can wait for the file or a process check
             ctx = dict(self._last_vehicle)
         if not ctx:
             return {}
@@ -2385,6 +2659,7 @@ class VehicleBusArbiter:
             # Re-sync shared disk state AFTER acquiring OS mutex in case another process updated unresolved/esys lock!
             with self._lock:
                 self._sync_from_disk()
+                self._retry_vehicle_context_publish()
                 if self._persist_failure_error or self._state_corrupt_error:
                     err_detail = self._persist_failure_error or self._state_corrupt_error
                     raise BusConflictError(

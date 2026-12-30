@@ -656,6 +656,7 @@ def create_ui_app(
     eff_arbiter = arbiter or VehicleBusArbiter(
         mutex_name=cfg.safety.bus_mutex_name,
         state_file=Path(cfg.safety.bus_state_file) if cfg.safety.bus_state_file else None,
+        context_sharing="follow",
     )
     owns_kb = ista_kb is None
     eff_kb = ista_kb or IstaKnowledgeBase(cfg)
@@ -754,6 +755,9 @@ def create_ui_app(
         arb_st = _arbiter_status_cached_external()
         shield = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=arb_st, live_state=ai_st)
         vctx = arb_st.get("last_vehicle") or {}
+        if eff_arbiter.context_sharing == "follow" and not vctx.get("vin"):
+            # The AI state keeps the VIN of its last tool call; it must not stand in for an unknown vehicle.
+            ai_st = {**ai_st, "vin": ""}
         dme_addrs = (
             [f"0x{str(a).lower().removeprefix('0x')}" for a in (cfg.safety.protect_dme_addresses_hex or [cfg.safety.protect_dme_address_hex]) if str(a or "").strip()]
             if getattr(cfg.safety, "protect_dme", True)
@@ -827,7 +831,7 @@ def create_ui_app(
                 now = time.time()
                 try:
                     sig_parts = []
-                    for p in (eff_event_bus.state_file, eff_event_bus.events_file, eff_arbiter.state_file):
+                    for p in (eff_event_bus.state_file, eff_event_bus.events_file, eff_arbiter.state_file, eff_arbiter.vehicle_context_file):
                         if p and p.exists():
                             st = p.stat()
                             sig_parts.append(f"{st.st_mtime_ns}:{st.st_size}")
@@ -1250,6 +1254,12 @@ def create_ui_app(
         vin_hint = str(vctx.get("vin") or "").strip().upper()
         if vin_hint and not is_valid_vin(vin_hint):
             vin_hint = ""
+        ctx_target = str(vctx.get("target_ip") or "").strip()
+        unverified_target = bool((enet_ip and enet_ip != ctx_target) or (vctx_iface and not same_iface_family))
+        if unverified_target:
+            # A target or transport other than the session's own (or when the session has none) is not known
+            # to be the session's vehicle.
+            vin_hint = ""
         # Context generation read with vctx; a sample is recorded only if the context is still the same.
         raw_gen = arb_pre.get("vehicle_context_generation")
         start_ctx_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) else -1
@@ -1503,6 +1513,7 @@ def create_ui_app(
                         interface=interface,
                         target_ip=eff_enet_ip,
                         vin=eff_vin_hint,
+                        reset_if_vin_missing=unverified_target and bool(vctx.get("vin")),
                         rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
                         vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
                         voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,
