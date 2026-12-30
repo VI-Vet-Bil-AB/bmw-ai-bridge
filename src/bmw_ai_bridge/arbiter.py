@@ -1132,7 +1132,7 @@ class VehicleBusArbiter:
         self._ctx_publisher_id: str = secrets.token_hex(8)
         self._ctx_publish_seq: int = 0
         self._ctx_publish_error: str = ""
-        self._ctx_failed_over: tuple[str, int] | None = None  # What the file held when publishing failed
+        self._ctx_attempt_mono: float = 0.0  # When the last publish was attempted
         self._ctx_publisher_created: int | None = (
             _get_process_creation_time(os.getpid()) if context_sharing == "publish" else None
         )
@@ -1368,18 +1368,18 @@ class VehicleBusArbiter:
             self._vehicle_ctx_gen += 1
             self._publish_vehicle_context()
 
-    def _shared_context_origin(self) -> tuple[str, int] | None:
-        """(publisher, seq) of the shared file, None without a valid publication; OSError if unreadable now."""
+    def _superseded_by_another_server(self) -> bool:
+        """True when the file holds another MCP server's publication made after this one's failed attempt.
+
+        The monotonic clock is shared by all processes on the machine. OSError if unreadable right now.
+        """
         try:
             data = json.loads(self._context_file.read_text(encoding="utf-8"))
-            return str(data["publisher"]), int(data["seq"])
-        except (FileNotFoundError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-            return None
-
-    def _superseded_since(self, origin: tuple[str, int] | None) -> bool:
-        """True when another MCP server has published since the file held ``origin``."""
-        now = self._shared_context_origin()
-        return now is not None and now != origin and now[0] != self._ctx_publisher_id
+            published = float(data["published_mono"])
+            other = data["publisher"] != self._ctx_publisher_id
+        except (FileNotFoundError, ValueError, KeyError, TypeError, OverflowError, RecursionError, MemoryError):
+            return False  # No valid publication
+        return other and self._ctx_attempt_mono < published <= time.monotonic()
 
     def _publish_vehicle_context(self) -> None:
         """Publishes the vehicle context for the cockpit process. Caller holds the lock.
@@ -1392,10 +1392,7 @@ class VehicleBusArbiter:
             return
         tmp = self._context_file.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
         self._ctx_publish_seq += 1
-        try:
-            self._ctx_failed_over = self._shared_context_origin()
-        except OSError:
-            self._ctx_failed_over = None
+        self._ctx_attempt_mono = time.monotonic()
         try:
             self._context_file.parent.mkdir(parents=True, exist_ok=True)
             if not self._acl_applied:
@@ -1433,11 +1430,11 @@ class VehicleBusArbiter:
             except OSError:
                 pass
             try:
-                if self._superseded_since(self._ctx_failed_over):
+                if self._superseded_by_another_server():
                     self._ctx_publish_error = ""
                     return
             except OSError:
-                pass
+                return  # Whose file it is cannot be told: leave it, the next retry looks again
             try:
                 self._context_file.unlink(missing_ok=True)
             except OSError:
@@ -1456,7 +1453,7 @@ class VehicleBusArbiter:
         if not self._ctx_publish_error:
             return
         try:
-            superseded = self._superseded_since(self._ctx_failed_over)
+            superseded = self._superseded_by_another_server()
         except OSError:
             return  # Unreadable right now, possibly another server's publication: try again on the next use
         if superseded:

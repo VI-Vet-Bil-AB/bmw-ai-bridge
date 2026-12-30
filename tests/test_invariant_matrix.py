@@ -4030,6 +4030,7 @@ def test_failed_publish_does_not_undo_another_servers_switch(tmp_path: Path, mon
 
         mp.setattr(_arb_mod.os, "replace", _denied)
         first.record_vehicle_context(vin=_CTX_VIN_1)
+    time.sleep(0.05)  # more than one Windows clock tick
     second.record_vehicle_context(vin=_CTX_VIN_2)
     assert "vehicle_context_publish_error" not in first.status()
     assert ui.last_vehicle()["vin"] == _CTX_VIN_2
@@ -4041,6 +4042,7 @@ def test_failed_publish_leaves_a_newer_publication_alone(tmp_path: Path, monkeyp
 
     def _second_publishes_meanwhile(*_a: Any) -> None:
         monkeypatch.setattr(_arb_mod.os, "replace", real_replace)
+        time.sleep(0.05)  # more than one Windows clock tick
         second.record_vehicle_context(vin=_CTX_VIN_2)
         raise OSError("disk error")
 
@@ -4057,9 +4059,25 @@ def test_failed_publish_leaves_a_newer_publication_alone(tmp_path: Path, monkeyp
         mp.setattr(_arb_mod.os, "replace", _denied)
         mp.setattr(Path, "unlink", _denied)
         mp.setattr(Path, "write_bytes", _denied)
+        time.sleep(0.05)
         first.record_vehicle_context(vin=VIN_A)
     first.status()
     assert ui.last_vehicle()["vin"] == VIN_A
+
+    # The other server's file is not removed while it cannot be read, nor overwritten afterwards
+    def _second_publishes_then_locked(*_a: Any) -> None:
+        monkeypatch.setattr(_arb_mod.os, "replace", real_replace)
+        time.sleep(0.05)
+        second.record_vehicle_context(vin=_CTX_VIN_2)
+        monkeypatch.setattr(Path, "read_text", _denied)
+        raise OSError("disk error")
+
+    real_read = Path.read_text
+    monkeypatch.setattr(_arb_mod.os, "replace", _second_publishes_then_locked)
+    first.record_vehicle_context(vin=_CTX_VIN_1)
+    monkeypatch.setattr(Path, "read_text", real_read)
+    first.status()
+    assert ui.last_vehicle()["vin"] == _CTX_VIN_2
 
 
 def test_retry_waits_while_ownership_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4071,6 +4089,7 @@ def test_retry_waits_while_ownership_is_unreadable(tmp_path: Path, monkeypatch: 
     with monkeypatch.context() as mp:
         mp.setattr(_arb_mod.os, "replace", _denied)
         first.record_vehicle_context(vin=_CTX_VIN_1)
+    time.sleep(0.05)
     second.record_vehicle_context(vin=_CTX_VIN_2)
     with monkeypatch.context() as mp:
         mp.setattr(Path, "read_text", _denied)
