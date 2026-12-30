@@ -11,8 +11,12 @@ import ast
 import copy
 import inspect
 import json
+import os
 import re
 import struct
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -3888,3 +3892,173 @@ def test_klartext_mcp_localized_state_with_spaces_is_read(monkeypatch: pytest.Mo
     netstat = "  TCP    169.254.1.2:50100      169.254.90.33:6801     EN COURS     900\n"
     monkeypatch.setattr(_arb_mod.subprocess, "run", _fake_runs(tl, netstat))
     assert _arb_mod.VehicleBusArbiter.external_bus_state()["state"] == "present"
+
+
+# --- Vehicle context shared from the MCP server to the cockpit process ---
+
+_CTX_VIN_1 = "WBA00000000000000"
+_CTX_VIN_2 = "TESTVIN0000000001"
+
+
+def _ctx_arbiter(tmp_path: Path, role: Any) -> Any:
+    from bmw_ai_bridge.arbiter import VehicleBusArbiter
+
+    return VehicleBusArbiter(
+        mutex_name=f"Local\\BmwAiBridge_Ctx_{tmp_path.name}", state_file=tmp_path / "bus_state.json", context_sharing=role
+    )
+
+
+def _edit_shared_context(path: Path, **changes: Any) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(changes)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_vehicle_context_follows_mcp_server(tmp_path: Path) -> None:
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    # Nothing published: the cockpit's own context applies
+    own_gen = ui.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A, voltage_v=12.9)
+    assert ui.vehicle_context_generation() == own_gen and ui.last_vehicle()["voltage_v"] == 12.9
+
+    # The MCP server connects another car: a poll in flight is refused and nothing of the old car is left
+    mcp.record_vehicle_context(vin=_CTX_VIN_2, interface="ENET", target_ip=IP_B, rpm=0.0)
+    assert ui.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.0, expect_generation=own_gen) is None
+    st = ui.status()
+    assert st["vehicle_context_generation"] > own_gen
+    lv = st["last_vehicle"]
+    assert (lv["vin"], lv["target_ip"], lv["rpm"]) == (_CTX_VIN_2, IP_B, 0.0) and "voltage_v" not in lv, lv
+
+    # Same car: a refresh keeps the generation, and the newest reading wins whichever process took it
+    gen = ui.record_vehicle_context(vin=_CTX_VIN_2, voltage_v=12.4, expect_generation=st["vehicle_context_generation"])
+    assert gen == st["vehicle_context_generation"]
+    mcp.record_vehicle_context(vin=_CTX_VIN_2, voltage_v=13.9, voltage_measured_mono=time.monotonic() - 60, rpm=700.0)
+    lv = ui.last_vehicle()
+    assert (lv["voltage_v"], lv["rpm"]) == (12.4, 700.0) and ui.vehicle_context_generation() == gen, lv
+    mcp.record_vehicle_context(vin=_CTX_VIN_2, clear_missing_telemetry=True)
+    lv = ui.last_vehicle()
+    assert "voltage_v" not in lv and "rpm" not in lv and ui.vehicle_context_generation() == gen, lv
+
+    # vehicle_connect clears before it probes: the cockpit shows an unknown vehicle meanwhile
+    mcp.clear_vehicle_context()
+    assert ui.last_vehicle() == {} and ui.vehicle_context_generation() > gen
+
+
+def test_cockpit_telemetry_never_reaches_write_gate_context(tmp_path: Path) -> None:
+    """One way only: values recorded by the cockpit must never become fresh context in the MCP server."""
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A)
+    before = mcp.vehicle_context_file.read_bytes()
+    ui.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A, voltage_v=13.8, rpm=0.0, vehicle_speed_kmh=0.0)
+    ui.clear_vehicle_context()
+    ui.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.8, rpm=0.0)
+    assert mcp.vehicle_context_file.read_bytes() == before
+    ctx = mcp.get_fresh_context(vin=_CTX_VIN_1)
+    assert ctx and not {"voltage_v", "rpm", "vehicle_speed_kmh"} & set(ctx), ctx
+
+    # Nor does a second MCP server take over readings from the file
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.8, rpm=0.0)
+    other = _ctx_arbiter(tmp_path, "publish")
+    assert other.get_fresh_context() == {} and other.status()["last_vehicle"] == {}
+
+
+@pytest.mark.parametrize("fault", ["rebooted", "unreadable", "deleted", "publish_failed"])
+def test_vehicle_context_unknown_when_shared_file_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A, voltage_v=13.4)
+    gen = ui.vehicle_context_generation()
+    assert ui.last_vehicle()["vin"] == _CTX_VIN_1
+    if fault == "rebooted":
+        _edit_shared_context(mcp.vehicle_context_file, seq=99, published_mono=time.monotonic() + 1e6)
+    elif fault == "unreadable":
+        mcp.vehicle_context_file.write_text("{", encoding="utf-8")
+    elif fault == "deleted":
+        mcp.vehicle_context_file.unlink()
+    else:
+        with monkeypatch.context() as mp:
+            def _denied(*_a: Any) -> None:
+                raise PermissionError("in use")
+
+            mp.setattr(_arb_mod.os, "replace", _denied)
+            mcp.record_vehicle_context(vin=_CTX_VIN_2, interface="ENET", target_ip=IP_B)
+        assert mcp.last_vehicle()["vin"] == _CTX_VIN_2
+    assert ui.last_vehicle() == {} and ui.vehicle_context_generation() > gen
+    if fault == "unreadable":
+        ui.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
+        assert ui.last_vehicle() == {}
+    if fault == "publish_failed":
+        assert "vehicle_context_publish_error" not in mcp.status()  # retried
+        assert ui.last_vehicle()["vin"] == _CTX_VIN_2
+
+
+def test_shared_reading_never_looks_younger_than_it_is(tmp_path: Path) -> None:
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4, voltage_measured_mono=time.monotonic() - 40)
+    assert ui.status()["last_vehicle"]["voltage_age_s"] >= 40
+    # The wall clock says more time has passed than the monotonic clock
+    _edit_shared_context(mcp.vehicle_context_file, seq=99, published_at=time.time() - 500)
+    assert _ctx_arbiter(tmp_path, "follow").status()["last_vehicle"]["voltage_age_s"] >= 539
+
+
+def test_vehicle_context_across_real_processes(tmp_path: Path) -> None:
+    code = (
+        "import sys; from pathlib import Path; from bmw_ai_bridge.arbiter import VehicleBusArbiter; "
+        f"a = VehicleBusArbiter(mutex_name='', state_file=Path({str(tmp_path / 'bus_state.json')!r}), context_sharing='publish'); "
+        f"a.record_vehicle_context(vin={_CTX_VIN_2!r}, interface='ENET', target_ip={IP_B!r}, voltage_v=12.6); "
+        "print('ready', flush=True); sys.stdin.readline()"
+    )
+    src = str(Path(_arb_mod.__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)}
+    ui = _ctx_arbiter(tmp_path, "follow")
+    ui.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A, voltage_v=13.4)
+    proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    try:
+        assert proc.stdout is not None and proc.stdout.readline().strip() == "ready"
+        st = ui.status()
+        lv = st["last_vehicle"]
+        assert (lv["vin"], lv["voltage_v"]) == (_CTX_VIN_2, 12.6) and lv["voltage_age_s"] < 30, lv
+    finally:
+        proc.communicate("\n", timeout=30)
+    ui._ctx_liveness = None  # skip the short liveness cache
+    # The MCP server has ended: its car is not shown as the current one, nor by a cockpit started later
+    assert ui.last_vehicle() == {} and ui.vehicle_context_generation() > st["vehicle_context_generation"]
+    assert _ctx_arbiter(tmp_path, "follow").last_vehicle() == {}
+
+
+def test_server_publishes_and_cockpit_follows_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production wiring: a car connected through the MCP server mid-poll makes the cockpit drop its sample."""
+    from starlette.testclient import TestClient
+
+    from bmw_ai_bridge.ui_events import McpUiEventBus
+    from bmw_ai_bridge.ui_server import create_ui_app
+
+    orch, _, _ = _make_isolated_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(_arb_mod, "_is_pid_alive", lambda *_a, **_kw: True)  # the isolated env stubs it to False
+    prod = ExecutionOrchestrator(orch.cfg)
+    monkeypatch.setattr(
+        type(prod.arbiter), "external_bus_state", staticmethod(lambda *_a, **_k: {"state": "clear", "processes": [], "error": ""})
+    )
+    prod.arbiter.record_vehicle_context(vin=_CTX_VIN_1, interface="ENET", target_ip=IP_A)
+    calls: list[str] = []
+
+    class _Net:
+        def call(self, cmd: str, params: dict[str, Any], timeout_s: float = 10.0) -> dict[str, Any]:
+            calls.append(str(params.get("remote_host")))
+            if len(calls) == 2:
+                prod.arbiter.record_vehicle_context(vin=_CTX_VIN_2, interface="ENET", target_ip=IP_B)
+            return {"ok": True, "sets": [{"STAT_MOTORDREHZAHL_WERT": 750.0}]}
+
+    audit = tmp_path / "ctx_audit"
+    audit.mkdir()
+    app = create_ui_app(orch.cfg, ista_net=_Net(), ista_kb=orch.ista_kb, event_bus=McpUiEventBus(audit))  # type: ignore[arg-type]
+    body = {"interface": "ENET", "items": [{"label": "rpm", "sgbd": "g_motor", "job": "STATUS_LESEN", "args": "ARG;INMOT"}]}
+    with TestClient(app) as client:
+        assert client.get("/api/state").json()["vehicle_context"]["vin"] == _CTX_VIN_1
+        first = client.post("/api/live/sample", json=body)
+        assert first.status_code == 200 and calls == [IP_A], first.text
+        assert "rpm" not in prod.arbiter.get_fresh_context(vin=_CTX_VIN_1)
+        mid = client.post("/api/live/sample", json=body)
+        assert mid.status_code == 409 and mid.json()["error_code"] == "ERR_VEHICLE_MISMATCH" and "readings" not in mid.json(), mid.text
+        assert mid.json()["vehicle_context_generation"] > first.json()["vehicle_context_generation"]
+        vctx = client.get("/api/state").json()["vehicle_context"]
+        assert vctx["vin"] == _CTX_VIN_2 and "rpm" not in vctx, vctx
+        assert client.post("/api/live/sample", json=body).status_code == 200 and calls[-1] == IP_B

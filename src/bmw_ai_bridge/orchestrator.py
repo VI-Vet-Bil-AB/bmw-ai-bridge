@@ -354,6 +354,7 @@ class ExecutionOrchestrator:
             arbiter = VehicleBusArbiter(
                 mutex_name=m_name if m_name is not None else _DEFAULT_MUTEX_NAME,
                 state_file=Path(s_file_raw) if s_file_raw else None,
+                context_sharing="publish",
             )
         self.arbiter = arbiter
         self.safety = safety or SafetyGate(cfg)

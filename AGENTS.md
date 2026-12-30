@@ -48,6 +48,7 @@ python -m pytest -q tests/test_invariant_matrix.py
 - The DME/DDE lock (`0x12`/`0x13`) stays on by default. Users can opt out themselves (`[safety] protect_dme = false` in `config/bridge.toml`, or `allow_dme_flash=True` per call). Never change the default, and an agent never sets either opt-out on its own; only a human may, for a specific plan.
 - A recent, verified Golden Backup for the exact VIN is required before mutating operations.
 - The web UI is Zero-Write: it must not gain any endpoint that writes to a vehicle.
+- Vehicle context is shared one way, from the MCP server to the cockpit (`context_sharing` in `arbiter.py`). Telemetry read by the cockpit never becomes input to `SafetyGate`.
 - A new write path ships with a matching invariant in `tests/test_invariant_matrix.py` in the same pull request.
 
 ## Zero-Write cockpit rules

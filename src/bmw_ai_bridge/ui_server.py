@@ -656,6 +656,7 @@ def create_ui_app(
     eff_arbiter = arbiter or VehicleBusArbiter(
         mutex_name=cfg.safety.bus_mutex_name,
         state_file=Path(cfg.safety.bus_state_file) if cfg.safety.bus_state_file else None,
+        context_sharing="follow",
     )
     owns_kb = ista_kb is None
     eff_kb = ista_kb or IstaKnowledgeBase(cfg)
@@ -827,7 +828,7 @@ def create_ui_app(
                 now = time.time()
                 try:
                     sig_parts = []
-                    for p in (eff_event_bus.state_file, eff_event_bus.events_file, eff_arbiter.state_file):
+                    for p in (eff_event_bus.state_file, eff_event_bus.events_file, eff_arbiter.state_file, eff_arbiter.vehicle_context_file):
                         if p and p.exists():
                             st = p.stat()
                             sig_parts.append(f"{st.st_mtime_ns}:{st.st_size}")
