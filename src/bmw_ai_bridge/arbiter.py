@@ -1132,6 +1132,7 @@ class VehicleBusArbiter:
         self._ctx_publisher_id: str = secrets.token_hex(8)
         self._ctx_publish_seq: int = 0
         self._ctx_publish_error: str = ""
+        self._ctx_failed_over: tuple[str, int] | None = None  # What the file held when publishing failed
         self._ctx_publisher_created: int | None = (
             _get_process_creation_time(os.getpid()) if context_sharing == "publish" else None
         )
@@ -1367,16 +1368,34 @@ class VehicleBusArbiter:
             self._vehicle_ctx_gen += 1
             self._publish_vehicle_context()
 
+    def _shared_context_origin(self) -> tuple[str, int] | None:
+        """(publisher, seq) of the shared file, None without a valid publication; OSError if unreadable now."""
+        try:
+            data = json.loads(self._context_file.read_text(encoding="utf-8"))
+            return str(data["publisher"]), int(data["seq"])
+        except (FileNotFoundError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            return None
+
+    def _superseded_since(self, origin: tuple[str, int] | None) -> bool:
+        """True when another MCP server has published since the file held ``origin``."""
+        now = self._shared_context_origin()
+        return now is not None and now != origin and now[0] != self._ctx_publisher_id
+
     def _publish_vehicle_context(self) -> None:
         """Publishes the vehicle context for the cockpit process. Caller holds the lock.
 
         A failure never stops the caller: the old file is removed or emptied if possible, so the cockpit shows an
         unknown vehicle rather than the previous one, and the publish is retried on the next arbiter use.
+        If another MCP server published meanwhile, its file is left alone.
         """
         if self._context_sharing != "publish":
             return
         tmp = self._context_file.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
         self._ctx_publish_seq += 1
+        try:
+            self._ctx_failed_over = self._shared_context_origin()
+        except OSError:
+            self._ctx_failed_over = None
         try:
             self._context_file.parent.mkdir(parents=True, exist_ok=True)
             if not self._acl_applied:
@@ -1414,6 +1433,12 @@ class VehicleBusArbiter:
             except OSError:
                 pass
             try:
+                if self._superseded_since(self._ctx_failed_over):
+                    self._ctx_publish_error = ""
+                    return
+            except OSError:
+                pass
+            try:
                 self._context_file.unlink(missing_ok=True)
             except OSError:
                 # Another program holds the file without allowing deletion: empty it, which reads as unknown.
@@ -1431,10 +1456,7 @@ class VehicleBusArbiter:
         if not self._ctx_publish_error:
             return
         try:
-            data = json.loads(self._context_file.read_text(encoding="utf-8"))
-            superseded = data["publisher"] != self._ctx_publisher_id
-        except (FileNotFoundError, ValueError, KeyError, TypeError):
-            superseded = False  # Removed or emptied after the failure
+            superseded = self._superseded_since(self._ctx_failed_over)
         except OSError:
             return  # Unreadable right now, possibly another server's publication: try again on the next use
         if superseded:
@@ -1480,7 +1502,7 @@ class VehicleBusArbiter:
             alive = _is_pid_alive(pid, str(data.get("process_name") or ""), expected_creation_time=created)
             if alive is True and (created is None or _get_process_creation_time(pid) != created):
                 alive = None  # Matched on PID and image name only, which another process may have taken over
-            cached = (publisher, now_mono, alive)
+            cached = (publisher, time.monotonic(), alive)  # From its completion: a slow check is not repeated at once
             self._ctx_liveness = cached
         if cached[2] is False or (cached[2] is None and elapsed > _CTX_UNVERIFIED_MAX_AGE_S):
             return "ended", data

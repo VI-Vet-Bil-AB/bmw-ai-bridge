@@ -1255,8 +1255,10 @@ def create_ui_app(
         if vin_hint and not is_valid_vin(vin_hint):
             vin_hint = ""
         ctx_target = str(vctx.get("target_ip") or "").strip()
-        if (enet_ip and ctx_target and enet_ip != ctx_target) or (vctx_iface and not same_iface_family):
-            # An explicitly requested other target or transport is not known to be the session's vehicle.
+        unverified_target = bool((enet_ip and enet_ip != ctx_target) or (vctx_iface and not same_iface_family))
+        if unverified_target:
+            # A target or transport other than the session's own (or when the session has none) is not known
+            # to be the session's vehicle.
             vin_hint = ""
         # Context generation read with vctx; a sample is recorded only if the context is still the same.
         raw_gen = arb_pre.get("vehicle_context_generation")
@@ -1511,6 +1513,7 @@ def create_ui_app(
                         interface=interface,
                         target_ip=eff_enet_ip,
                         vin=eff_vin_hint,
+                        reset_if_vin_missing=unverified_target and bool(vctx.get("vin")),
                         rpm=float(rpm_sc["value"]) if (rpm_sc and rpm_sc.get("ok") and isinstance(rpm_sc.get("value"), (int, float))) else None,
                         vehicle_speed_kmh=float(spd_sc["value"]) if (spd_sc and spd_sc.get("ok") and isinstance(spd_sc.get("value"), (int, float))) else None,
                         voltage_v=float(ibs_sc["value"]) if (ibs_sc and ibs_sc.get("ok") and isinstance(ibs_sc.get("value"), (int, float)) and str(ibs_sc.get("unit") or "").strip().lower() == "v") else None,

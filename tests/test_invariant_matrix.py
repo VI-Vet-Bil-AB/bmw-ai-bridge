@@ -4035,6 +4035,33 @@ def test_failed_publish_does_not_undo_another_servers_switch(tmp_path: Path, mon
     assert ui.last_vehicle()["vin"] == _CTX_VIN_2
 
 
+def test_failed_publish_leaves_a_newer_publication_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    real_replace = os.replace
+
+    def _second_publishes_meanwhile(*_a: Any) -> None:
+        monkeypatch.setattr(_arb_mod.os, "replace", real_replace)
+        second.record_vehicle_context(vin=_CTX_VIN_2)
+        raise OSError("disk error")
+
+    monkeypatch.setattr(_arb_mod.os, "replace", _second_publishes_meanwhile)
+    first.record_vehicle_context(vin=_CTX_VIN_1)
+    first.status()
+    assert ui.last_vehicle()["vin"] == _CTX_VIN_2
+
+    # An older publication that could not be removed is replaced as soon as publishing works again
+    def _denied(*_a: Any, **_kw: Any) -> None:
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_arb_mod.os, "replace", _denied)
+        mp.setattr(Path, "unlink", _denied)
+        mp.setattr(Path, "write_bytes", _denied)
+        first.record_vehicle_context(vin=VIN_A)
+    first.status()
+    assert ui.last_vehicle()["vin"] == VIN_A
+
+
 def test_retry_waits_while_ownership_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first, second, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
 
@@ -4082,6 +4109,7 @@ def test_unverified_or_slow_publisher_check(tmp_path: Path, monkeypatch: pytest.
     mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
     measured = mcp.last_vehicle()["voltage_updated_mono"]
     assert _ctx_arbiter(tmp_path, "follow").last_vehicle()["voltage_updated_mono"] <= measured + 0.1
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
     # and a reading that expires during the check is not returned as fresh
     assert "voltage_v" not in _ctx_arbiter(tmp_path, "follow").get_fresh_context(voltage_max_age_s=0.25)
 
@@ -4174,6 +4202,16 @@ def test_server_publishes_and_cockpit_follows_context(tmp_path: Path, monkeypatc
         prod.arbiter.record_vehicle_context(vin=VIN_A, interface="ENET", target_ip=IP_A)
         assert client.post("/api/live/sample", json={**body, "interface": "STD:OBD"}).status_code == 200
         assert "vin" not in client.get("/api/state").json()["vehicle_context"]
+
+        # Nor is a given address when the session has a VIN but no target
+        prod.arbiter.clear_vehicle_context()
+        prod.arbiter.record_vehicle_context(vin=VIN_A, interface="ENET")
+        assert client.post("/api/live/sample", json={**body, "enet_ip": IP_B}).status_code == 200
+        ctx = client.get("/api/state").json()
+        assert ctx["vehicle_context"]["target_ip"] == IP_B and "vin" not in ctx["vehicle_context"], ctx["vehicle_context"]
+        assert client.post("/api/live/sample", json={**body, "enet_ip": IP_B}).status_code == 200
+        gen = client.get("/api/state").json()["arbiter"]["vehicle_context_generation"]
+        assert gen == ctx["arbiter"]["vehicle_context_generation"]
 
         # The VIN of the AI's last tool call does not stand in for a vehicle that was cleared
         monkeypatch.setattr(McpUiEventBus, "read_live_state", lambda _self: {"vin": VIN_A})
