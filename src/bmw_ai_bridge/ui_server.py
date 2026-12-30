@@ -755,8 +755,8 @@ def create_ui_app(
         arb_st = _arbiter_status_cached_external()
         shield = check_ai_priority_shield(cfg, eff_arbiter, eff_event_bus, arbiter_status=arb_st, live_state=ai_st)
         vctx = arb_st.get("last_vehicle") or {}
-        if eff_arbiter.shared_vehicle_unknown():
-            # The AI state keeps the VIN of its last tool call; it must not stand in for a vehicle that is gone.
+        if eff_arbiter.context_sharing == "follow" and not vctx.get("vin"):
+            # The AI state keeps the VIN of its last tool call; it must not stand in for an unknown vehicle.
             ai_st = {**ai_st, "vin": ""}
         dme_addrs = (
             [f"0x{str(a).lower().removeprefix('0x')}" for a in (cfg.safety.protect_dme_addresses_hex or [cfg.safety.protect_dme_address_hex]) if str(a or "").strip()]
@@ -1255,8 +1255,8 @@ def create_ui_app(
         if vin_hint and not is_valid_vin(vin_hint):
             vin_hint = ""
         ctx_target = str(vctx.get("target_ip") or "").strip()
-        if enet_ip and ctx_target and enet_ip != ctx_target:
-            # An explicitly requested other target is not known to be the session's vehicle.
+        if (enet_ip and ctx_target and enet_ip != ctx_target) or (vctx_iface and not same_iface_family):
+            # An explicitly requested other target or transport is not known to be the session's vehicle.
             vin_hint = ""
         # Context generation read with vctx; a sample is recorded only if the context is still the same.
         raw_gen = arb_pre.get("vehicle_context_generation")

@@ -4019,7 +4019,7 @@ def test_non_finite_publish_time_is_unknown_vehicle(tmp_path: Path, key: str, ba
     mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
     mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
     _edit_shared_context(mcp.vehicle_context_file, **{key: bad})
-    assert ui.last_vehicle() == {} and ui.shared_vehicle_unknown()
+    assert ui.last_vehicle() == {}
 
 
 def test_failed_publish_does_not_undo_another_servers_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4035,16 +4035,43 @@ def test_failed_publish_does_not_undo_another_servers_switch(tmp_path: Path, mon
     assert ui.last_vehicle()["vin"] == _CTX_VIN_2
 
 
+def test_retry_waits_while_ownership_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+
+    def _denied(*_a: Any, **_kw: Any) -> str:
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_arb_mod.os, "replace", _denied)
+        first.record_vehicle_context(vin=_CTX_VIN_1)
+    second.record_vehicle_context(vin=_CTX_VIN_2)
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_text", _denied)
+        first.status()
+    assert ui.last_vehicle()["vin"] == _CTX_VIN_2
+
+
+def test_future_shared_reading_is_missing(tmp_path: Path) -> None:
+    mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
+    mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4, rpm=0.0)
+    vehicle = json.loads(mcp.vehicle_context_file.read_text(encoding="utf-8"))["vehicle"]
+    _edit_shared_context(mcp.vehicle_context_file, vehicle={**vehicle, "voltage_updated_mono": time.monotonic() + 60})
+    lv = ui.last_vehicle()
+    assert "voltage_v" not in lv and lv["rpm"] == 0.0, lv
+
+
 def test_unverified_or_slow_publisher_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mcp = _ctx_arbiter(tmp_path, "publish")
     mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
     # PID and image name match, but the creation time cannot be confirmed: trusted for a limited time only
     monkeypatch.setattr(_arb_mod, "_is_pid_alive", lambda *_a, **_kw: True)
     monkeypatch.setattr(_arb_mod, "_get_process_creation_time", lambda _pid: None)
-    _edit_shared_context(mcp.vehicle_context_file, pid_creation_time=1)
-    assert _ctx_arbiter(tmp_path, "follow").last_vehicle()["vin"] == _CTX_VIN_1
-    _edit_shared_context(mcp.vehicle_context_file, published_at=time.time() - 301)
-    assert _ctx_arbiter(tmp_path, "follow").last_vehicle() == {}
+    published_at = time.time()
+    for created in (1, None):
+        _edit_shared_context(mcp.vehicle_context_file, pid_creation_time=created, published_at=published_at)
+        assert _ctx_arbiter(tmp_path, "follow").last_vehicle()["vin"] == _CTX_VIN_1
+        _edit_shared_context(mcp.vehicle_context_file, published_at=published_at - 301)
+        assert _ctx_arbiter(tmp_path, "follow").last_vehicle() == {}
 
     # Time spent on the process check does not make the reading younger
     def _slow(*_a: Any, **_kw: Any) -> bool:
@@ -4055,9 +4082,13 @@ def test_unverified_or_slow_publisher_check(tmp_path: Path, monkeypatch: pytest.
     mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4)
     measured = mcp.last_vehicle()["voltage_updated_mono"]
     assert _ctx_arbiter(tmp_path, "follow").last_vehicle()["voltage_updated_mono"] <= measured + 0.1
+    # and a reading that expires during the check is not returned as fresh
+    assert "voltage_v" not in _ctx_arbiter(tmp_path, "follow").get_fresh_context(voltage_max_age_s=0.25)
 
 
-def test_shared_reading_never_looks_younger_than_it_is(tmp_path: Path) -> None:
+def test_shared_reading_never_looks_younger_than_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_arb_mod, "_is_pid_alive", lambda *_a, **_kw: True)
+    monkeypatch.setattr(_arb_mod, "_get_process_creation_time", lambda _pid: 1)
     mcp, ui = _ctx_arbiter(tmp_path, "publish"), _ctx_arbiter(tmp_path, "follow")
     mcp.record_vehicle_context(vin=_CTX_VIN_1, voltage_v=13.4, voltage_measured_mono=time.monotonic() - 1)
     assert ui.status()["last_vehicle"]["voltage_age_s"] >= 1
@@ -4138,6 +4169,11 @@ def test_server_publishes_and_cockpit_follows_context(tmp_path: Path, monkeypatc
         assert client.post("/api/live/sample", json={**body, "enet_ip": IP_B}).status_code == 200
         vctx = client.get("/api/state").json()["vehicle_context"]
         assert vctx["target_ip"] == IP_B and "vin" not in vctx, vctx
+
+        # Nor is another transport without a target of its own
+        prod.arbiter.record_vehicle_context(vin=VIN_A, interface="ENET", target_ip=IP_A)
+        assert client.post("/api/live/sample", json={**body, "interface": "STD:OBD"}).status_code == 200
+        assert "vin" not in client.get("/api/state").json()["vehicle_context"]
 
         # The VIN of the AI's last tool call does not stand in for a vehicle that was cleared
         monkeypatch.setattr(McpUiEventBus, "read_live_state", lambda _self: {"vin": VIN_A})

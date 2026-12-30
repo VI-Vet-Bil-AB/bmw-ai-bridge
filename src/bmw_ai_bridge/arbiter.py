@@ -240,10 +240,11 @@ def _context_identity(ctx: dict[str, Any]) -> tuple[str, str, str]:
     )
 
 
-def _import_context(vehicle: dict[str, Any], *, shift: float, now_mono: float) -> dict[str, Any]:
+def _import_context(vehicle: dict[str, Any], *, shift: float, published_mono: float) -> dict[str, Any]:
     """Copies a published vehicle context with its timestamps moved to this process's clock.
 
     A reading without a valid value and timestamp is left out, so it is shown as missing, never as 0.
+    A timestamp later than the publication itself is not valid.
     """
     out = dict(vehicle)
 
@@ -257,14 +258,14 @@ def _import_context(vehicle: dict[str, Any], *, shift: float, now_mono: float) -
         measured = _number(out.get(mono_key))
         value = out.get(value_key)
         valid = bool(value) and isinstance(value, str) if value_key == "gear_position" else _number(value) is not None
-        if measured is None or not valid:
+        if measured is None or measured > published_mono or not valid:
             for key in (value_key, mono_key, source_key):
                 out.pop(key, None)
         else:
-            out[mono_key] = min(measured + shift, now_mono)
+            out[mono_key] = measured + shift
     updated = _number(out.pop("updated_mono", None))
-    if updated is not None:
-        out["updated_mono"] = min(updated + shift, now_mono)
+    if updated is not None and updated <= published_mono:
+        out["updated_mono"] = updated + shift
     return out
 
 
@@ -1432,8 +1433,10 @@ class VehicleBusArbiter:
         try:
             data = json.loads(self._context_file.read_text(encoding="utf-8"))
             superseded = data["publisher"] != self._ctx_publisher_id
-        except Exception:  # noqa: BLE001
-            superseded = False
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            superseded = False  # Removed or emptied after the failure
+        except OSError:
+            return  # Unreadable right now, possibly another server's publication: try again on the next use
         if superseded:
             self._ctx_publish_error = ""
         else:
@@ -1463,7 +1466,7 @@ class VehicleBusArbiter:
             mono_elapsed = now_mono - published_mono
             # The larger of the two clocks, so a reading is never shown as younger than it is
             elapsed = max(0.0, mono_elapsed, time.time() - published_at)
-            data["vehicle"] = _import_context(data["vehicle"], shift=now_mono - elapsed - published_mono, now_mono=now_mono)
+            data["vehicle"] = _import_context(data["vehicle"], shift=now_mono - elapsed - published_mono, published_mono=published_mono)
         except FileNotFoundError:
             return "missing", {}
         except Exception:  # noqa: BLE001
@@ -1475,7 +1478,7 @@ class VehicleBusArbiter:
             raw_created = data.get("pid_creation_time")
             created = raw_created if isinstance(raw_created, int) else None
             alive = _is_pid_alive(pid, str(data.get("process_name") or ""), expected_creation_time=created)
-            if alive is True and created is not None and _get_process_creation_time(pid) != created:
+            if alive is True and (created is None or _get_process_creation_time(pid) != created):
                 alive = None  # Matched on PID and image name only, which another process may have taken over
             cached = (publisher, now_mono, alive)
             self._ctx_liveness = cached
@@ -1537,12 +1540,6 @@ class VehicleBusArbiter:
                 if key in source:
                     merged[key] = source[key]
         self._last_vehicle = merged
-
-    def shared_vehicle_unknown(self) -> bool:
-        """True when an MCP server has published a context and no vehicle identity is known now."""
-        with self._lock:
-            self._sync_shared_context()
-            return self._shared_ctx_token is not None and not self._last_vehicle.get("vin")
 
     def get_esys_server_session(self) -> dict[str, str]:
         with self._lock:
@@ -2423,9 +2420,9 @@ class VehicleBusArbiter:
         rpm_max_age_s: float = 15.0,
     ) -> dict[str, Any]:
         """Return fresh cached vehicle context with independent voltage/RPM/speed TTL and strict VIN binding."""
-        now_mono = time.monotonic()
         with self._lock:
             self._sync_shared_context()
+            now_mono = time.monotonic()  # After the sync, which can wait for the file or a process check
             ctx = dict(self._last_vehicle)
         if not ctx:
             return {}
